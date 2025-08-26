@@ -39,19 +39,18 @@ private:
 public:
 	static inline void sendMessage(const QVariantMap &map)
 	{
-		QDBusMessage signal = QDBusMessage::createSignal(
-			QStringLiteral("/"),
+		QDBusMessage message = QDBusMessage::createSignal(
+			QStringLiteral("/qrvthtool"),
 			QStringLiteral("com.canonical.Unity.LauncherEntry"),
 			QStringLiteral("Update"));
 
-		// Set the application ID
-		signal << QStringLiteral("application://" DESKTOP_FILENAME);
+		QVariantList args;
+		args << QStringLiteral("application://" DESKTOP_FILENAME);
+		args << map;
+		message.setArguments(args);
 
-		// Set the properties
-		signal << map;
-
-		// Send the signal
-		if (!QDBusConnection::sessionBus().send(signal)) {
+		// Send the message.
+		if (!QDBusConnection::sessionBus().send(message)) {
 			qWarning("Unable to send message");
 		}
 	}
@@ -107,8 +106,6 @@ void UnityLauncher::update(void)
 {
 	// Update the Unity Launcher Entry.
 	// TODO: Optimize DockManager to use progressBar* directly?
-	// FIXME: Broken on Qt6 for some reason... (QtDBus crashes)
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 	Q_D(UnityLauncher);
 	if (d->progressBarValue < 0) {
 		// Progress bar is hidden.
@@ -121,5 +118,4 @@ void UnityLauncher::update(void)
 		map.insert(QStringLiteral("progress-visible"), true);
 		d->sendMessage(map);
 	}
-#endif /* QT_VERSION < QT_VERSION_CHECK(6, 0, 0) */
 }

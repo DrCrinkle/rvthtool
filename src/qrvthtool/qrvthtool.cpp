@@ -101,11 +101,7 @@ int main(int argc, char *argv[])
 	app->setOrganizationDomain(QStringLiteral("gerbilsoft.com"));
 	app->setOrganizationName(QStringLiteral("GerbilSoft"));
 	app->setApplicationVersion(QStringLiteral(VERSION_STRING));
-
 	app->setApplicationDisplayName(QStringLiteral("RVT-H Tool"));
-#if QT_VERSION >= QT_VERSION_CHECK(5,7,0)
-	app->setDesktopFileName(QStringLiteral("com.gerbilsoft.qrvthtool"));
-#endif /* QT_VERSION >= QT_VERSION_CHECK(5,7,0) */
 
 #ifdef HAVE_KF_CoreAddons
 	// Set up KAboutData.
@@ -127,6 +123,13 @@ int main(int argc, char *argv[])
 	// Initialize KCrash.
 	// FIXME: It shows bugs.kde.org as the bug reporting address, which isn't wanted...
 	//KCrash::initialize();
+
+#if QT_VERSION >= QT_VERSION_CHECK(5,7,0)
+	// Set the .desktop filename.
+	// NOTE: This has to be done after KAboutData because KAboutData is
+	// setting it to "com.github.qrvthtool" for some reason.
+	app->setDesktopFileName(QStringLiteral("com.gerbilsoft.qrvthtool"));
+#endif /* QT_VERSION >= QT_VERSION_CHECK(5,7,0) */
 
 	// Initialize the TranslationManager.
 	TranslationManager *const tsm = TranslationManager::instance();

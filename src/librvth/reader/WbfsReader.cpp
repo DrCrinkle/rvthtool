@@ -481,8 +481,14 @@ uint32_t WbfsReader::read(void *ptr, uint32_t lba_start, uint32_t lba_len)
 				}
 				return 0;
 			}
-			lbas_read++;
 		}
+
+		// NOTE: Empty blocks are zero-filled above, so they have been
+		// "read" as far as the caller is concerned and must be counted.
+		// Otherwise, callers that check for a short read, e.g.
+		// verify.cpp and bank_init.cpp, would incorrectly treat a
+		// sparse image as an I/O error.
+		lbas_read++;
 	}
 
 	return lbas_read;

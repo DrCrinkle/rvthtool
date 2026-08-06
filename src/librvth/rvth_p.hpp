@@ -41,6 +41,27 @@ public:
 	 */
 	static bool isBlockEmpty(const uint8_t *block, unsigned int size);
 
+	/**
+	 * Find the next run of adjacent non-empty blocks in a buffer.
+	 *
+	 * Used to coalesce sparse writes: instead of writing each non-empty
+	 * block individually, adjacent non-empty blocks are written as a single
+	 * run. Empty blocks are skipped, so the destination file stays sparse.
+	 *
+	 * Iterate by passing (*pRunStart + *pRunSize) back in as `pos`.
+	 *
+	 * @param buf		[in] Buffer
+	 * @param buf_size	[in] Size of buf, in bytes. (Must be a multiple of block_size.)
+	 * @param block_size	[in] Block size, in bytes. (Must be a multiple of 64 bytes.)
+	 * @param pos		[in] Offset to start searching at, in bytes.
+	 * @param pRunStart	[out] Offset of the start of the run, in bytes.
+	 * @param pRunSize	[out] Size of the run, in bytes.
+	 * @return True if a run was found; false if there are no more runs.
+	 */
+	static bool findNextSparseRun(const uint8_t *buf, unsigned int buf_size,
+		unsigned int block_size, unsigned int pos,
+		unsigned int *pRunStart, unsigned int *pRunSize);
+
 public:
 	/** Constructor functions **/
 

@@ -73,6 +73,53 @@ bool RvtHPrivate::isBlockEmpty(const uint8_t *block, unsigned int size)
 	return true;
 }
 
+/**
+ * Find the next run of adjacent non-empty blocks in a buffer.
+ *
+ * Used to coalesce sparse writes: instead of writing each non-empty
+ * block individually, adjacent non-empty blocks are written as a single
+ * run. Empty blocks are skipped, so the destination file stays sparse.
+ *
+ * Iterate by passing (*pRunStart + *pRunSize) back in as `pos`.
+ *
+ * @param buf		[in] Buffer
+ * @param buf_size	[in] Size of buf, in bytes. (Must be a multiple of block_size.)
+ * @param block_size	[in] Block size, in bytes. (Must be a multiple of 64 bytes.)
+ * @param pos		[in] Offset to start searching at, in bytes.
+ * @param pRunStart	[out] Offset of the start of the run, in bytes.
+ * @param pRunSize	[out] Size of the run, in bytes.
+ * @return True if a run was found; false if there are no more runs.
+ */
+bool RvtHPrivate::findNextSparseRun(const uint8_t *buf, unsigned int buf_size,
+	unsigned int block_size, unsigned int pos,
+	unsigned int *pRunStart, unsigned int *pRunSize)
+{
+	assert(buf != nullptr);
+	assert(block_size != 0);
+	assert(buf_size % block_size == 0);
+	assert(pRunStart != nullptr);
+	assert(pRunSize != nullptr);
+
+	// Skip empty blocks to find the start of the next run.
+	while (pos < buf_size && isBlockEmpty(&buf[pos], block_size)) {
+		pos += block_size;
+	}
+	if (pos >= buf_size) {
+		// No more non-empty blocks.
+		return false;
+	}
+
+	// Extend the run across adjacent non-empty blocks.
+	const unsigned int run_start = pos;
+	do {
+		pos += block_size;
+	} while (pos < buf_size && !isBlockEmpty(&buf[pos], block_size));
+
+	*pRunStart = run_start;
+	*pRunSize = pos - run_start;
+	return true;
+}
+
 /** Constructor functions **/
 
 /**

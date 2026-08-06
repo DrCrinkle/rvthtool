@@ -289,15 +289,20 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 			}
 		}
 
-		// Check for empty 4 KB blocks.
-		for (unsigned int sprs = 0; sprs < BUF_SIZE; sprs += 4096) {
-			if (!d_ptr->isBlockEmpty(&buf[sprs], 4096)) {
-				// 4 KB block is not empty.
-				lba_nonsparse = lba_count + (sprs / 512);
-				entry_dest->reader->write(&buf[sprs], lba_nonsparse, 8);
-				//entry_dest->reader->flush();
-				lba_nonsparse += 7;
-			}
+		// Write the non-empty 4 KB blocks.
+		// NOTE: Adjacent non-empty blocks are coalesced into a single
+		// write() call, since Reader::write() seeks every time. Empty
+		// blocks are still skipped, so the file stays sparse.
+		unsigned int run_start, run_size;
+		for (unsigned int sprs = 0;
+		     d_ptr->findNextSparseRun(buf, BUF_SIZE, 4096, sprs, &run_start, &run_size);
+		     sprs = run_start + run_size)
+		{
+			const uint32_t lba_run = lba_count + (run_start / 512);
+			const uint32_t lba_run_len = run_size / 512;
+			entry_dest->reader->write(&buf[run_start], lba_run, lba_run_len);
+			//entry_dest->reader->flush();
+			lba_nonsparse = lba_run + lba_run_len - 1;
 		}
 	}
 
@@ -319,14 +324,18 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 		}
 		entry_src->reader->read(buf, lba_count, lba_left);
 
-		// Check for empty 512-byte blocks.
-		for (unsigned int sprs = 0; sprs < sz_left; sprs += 512) {
-			if (!d_ptr->isBlockEmpty(&buf[sprs], 512)) {
-				// 512-byte block is not empty.
-				lba_nonsparse = lba_count + (sprs / 512);
-				entry_dest->reader->write(&buf[sprs], lba_nonsparse, 1);
-				//entry_dest->reader->flush();
-			}
+		// Write the non-empty 512-byte blocks.
+		// NOTE: As above, adjacent non-empty blocks are coalesced.
+		unsigned int run_start, run_size;
+		for (unsigned int sprs = 0;
+		     d_ptr->findNextSparseRun(buf, sz_left, 512, sprs, &run_start, &run_size);
+		     sprs = run_start + run_size)
+		{
+			const uint32_t lba_run = lba_count + (run_start / 512);
+			const uint32_t lba_run_len = run_size / 512;
+			entry_dest->reader->write(&buf[run_start], lba_run, lba_run_len);
+			//entry_dest->reader->flush();
+			lba_nonsparse = lba_run + lba_run_len - 1;
 		}
 	}
 

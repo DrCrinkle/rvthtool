@@ -224,7 +224,7 @@ static int verify_content(FILE *f_wad, RVL_AES_Keys_e encKey,
 	}
 
 	// Finalize the SHA-1 and compare it.
-	sha1_digest(&sha1, sizeof(digest), digest);
+	sha1_digest(&sha1, digest);
 	_fputts(_T("- Expected SHA-1: "), stdout);
 	for (size = 0; size < sizeof(content->sha1_hash); size++) {
 		_tprintf(_T("%02x"), content->sha1_hash[size]);

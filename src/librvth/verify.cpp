@@ -378,7 +378,7 @@ int RvtH::verifyWiiPartitions(unsigned int bank,
 		// Verify the H4 hash. (H3 table)
 		sha1_init(&sha1);
 		sha1_update(&sha1, sizeof(Wii_Disc_H3_t), reinterpret_cast<const uint8_t*>(H3_tbl.get()));
-		sha1_digest(&sha1, digest.size(), digest.data());
+		sha1_digest(&sha1, digest.data());
 		if (memcmp(pContentEntry->sha1_hash, digest.data(), SHA1_DIGEST_SIZE) != 0) {
 			state.is_zero = is_block_zero((const uint8_t*)H3_tbl.get(), 512);	// only check one LBA
 			if (errorCount) {
@@ -466,7 +466,7 @@ int RvtH::verifyWiiPartitions(unsigned int bank,
 			// Verify the H3 hash. (hash of H2 table in sector 0)
 			sha1_init(&sha1);
 			sha1_update(&sha1, sizeof(gdata[0].hashes.H2), gdata[0].hashes.H2[0]);
-			sha1_digest(&sha1, digest.size(), digest.data());
+			sha1_digest(&sha1, digest.data());
 			if (memcmp(H3_entry, digest.data(), digest.size()) != 0) {
 				state.is_zero = is_block_zero((const uint8_t*)&gdata_enc[0], sizeof(gdata_enc[0]));
 				if (errorCount) {
@@ -507,7 +507,7 @@ int RvtH::verifyWiiPartitions(unsigned int bank,
 				const unsigned int sg = sector / 8;
 				sha1_init(&sha1);
 				sha1_update(&sha1, sizeof(gdata[sector].hashes.H1), gdata[sector].hashes.H1[0]);
-				sha1_digest(&sha1, digest.size(), digest.data());
+				sha1_digest(&sha1, digest.data());
 				if (memcmp(gdata[0].hashes.H2[sg], digest.data(), digest.size()) != 0) {
 					state.is_zero = is_block_zero((const uint8_t*)&gdata_enc[sector], sizeof(gdata_enc[sector]));
 					if (errorCount) {
@@ -554,7 +554,7 @@ int RvtH::verifyWiiPartitions(unsigned int bank,
 			for (unsigned int sector = 0; sector < max_sector; sector++) {
 				sha1_init(&sha1);
 				sha1_update(&sha1, sizeof(gdata[sector].hashes.H0), gdata[sector].hashes.H0[0]);
-				sha1_digest(&sha1, digest.size(), digest.data());
+				sha1_digest(&sha1, digest.data());
 				if (memcmp(gdata[sector].hashes.H1[sector % 8], digest.data(), digest.size()) != 0) {
 					state.is_zero = is_block_zero((const uint8_t*)&gdata_enc[sector], sizeof(gdata_enc[sector]));
 					if (errorCount) {
@@ -577,7 +577,7 @@ int RvtH::verifyWiiPartitions(unsigned int bank,
 				for (unsigned int kb = 0; kb < 31; kb++, pData += 1024) {
 					sha1_init(&sha1);
 					sha1_update(&sha1, 1024, pData);
-					sha1_digest(&sha1, digest.size(), digest.data());
+					sha1_digest(&sha1, digest.data());
 					if (memcmp(gdata[sector].hashes.H0[kb], digest.data(), digest.size()) != 0) {
 						state.is_zero = is_block_zero(&gdata_enc[sector].data[kb * 1024], 1024);
 						if (errorCount) {

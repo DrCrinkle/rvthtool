@@ -21,11 +21,7 @@
 
 // AES context. (GNU Nettle version.)
 struct _AesCtx {
-#ifdef HAVE_NETTLE_3
 	struct aes128_ctx ctx;
-#else /* !HAVE_NETTLE_3 */
-	struct aes_ctx ctx;
-#endif /* HAVE_NETTLE_3 */
 
 	// Encryption key.
 	uint8_t key[16];
@@ -110,15 +106,9 @@ size_t aesw_encrypt(AesCtx *aesw, uint8_t *pData, size_t size)
 	}
 
 	// TODO: Only set encrypt key if switching modes?
-#ifdef HAVE_NETTLE_3
 	aes128_set_encrypt_key(&aesw->ctx, aesw->key);
 	cbc_encrypt(&aesw->ctx, (nettle_cipher_func*)aes128_encrypt,
 		AES_BLOCK_SIZE, aesw->iv, size, pData, pData);
-#else /* !HAVE_NETTLE_3 */
-	aes_set_encrypt_key(&aesw->ctx, sizeof(aesw->key), aesw->key);
-	cbc_encrypt(&aesw->ctx, (nettle_crypt_func*)aes_encrypt,
-		AES_BLOCK_SIZE, aesw->iv, size, pData, pData);
-#endif /* HAVE_NETTLE_3 */
 
 	return size;
 }
@@ -139,15 +129,9 @@ size_t aesw_decrypt(AesCtx *aesw, uint8_t *pData, size_t size)
 	}
 
 	// TODO: Only set decrypt key if switching modes?
-#ifdef HAVE_NETTLE_3
 	aes128_set_decrypt_key(&aesw->ctx, aesw->key);
 	cbc_decrypt(&aesw->ctx, (nettle_cipher_func*)aes128_decrypt,
 		AES_BLOCK_SIZE, aesw->iv, size, pData, pData);
-#else /* !HAVE_NETTLE_3 */
-	aes_set_decrypt_key(&aesw->ctx, sizeof(aesw->key), aesw->key);
-	cbc_decrypt(&aesw->ctx, (nettle_crypt_func*)aes_decrypt,
-		AES_BLOCK_SIZE, aesw->iv, size, pData, pData);
-#endif /* HAVE_NETTLE_3 */
 
 	return size;
 }

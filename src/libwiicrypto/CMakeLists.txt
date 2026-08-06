@@ -41,8 +41,8 @@ IF(WIN32)
 ENDIF(WIN32)
 
 IF(HAVE_NETTLE)
-	INCLUDE(CheckNettle2or3)
-	CHECK_NETTLE_2_OR_3()
+	INCLUDE(CheckNettle4)
+	CHECK_NETTLE_4()
 
 	SET(libwiicrypto_RSA_SRCS rsaw_nettle.c)
 	SET(libwiicrypto_AES_SRCS aesw_nettle.c)

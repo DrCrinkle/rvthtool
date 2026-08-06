@@ -79,21 +79,23 @@ IF(NOT WIN32)
 	SET(HAVE_GMP 1)
 ENDIF(NOT WIN32)
 
-# Check if this is Nettle 3.x.
-# Nettle 3.1 added version.h, which isn't available
-# in older verisons, so we can't simply check that.
-INCLUDE(CheckSymbolExists)
+# Nettle 4.0 or later is required.
+# Nettle 4.0 removed the length parameter from the *_digest() functions.
+INCLUDE(CheckCSourceCompiles)
 SET(OLD_CMAKE_REQUIRED_INCLUDES "${CMAKE_REQUIRED_INCLUDES}")
 SET(OLD_CMAKE_REQUIRED_LIBRARIES "${CMAKE_REQUIRED_LIBRARIES}")
 SET(CMAKE_REQUIRED_INCLUDES "${CMAKE_REQUIRED_INCLUDES} ${NETTLE_INCLUDE_DIRS}")
 SET(CMAKE_REQUIRED_LIBRARIES "${CMAKE_REQUIRED_LIBRARIES} ${NETTLE_LIBRARY}")
-CHECK_SYMBOL_EXISTS(aes128_set_decrypt_key "nettle/aes.h" HAVE_NETTLE_3)
-IF(HAVE_NETTLE_3)
-	# Check for Nettle versioning symbols.
-	# Nettle 3.1 added version.h.
-	CHECK_SYMBOL_EXISTS(NETTLE_VERSION_MAJOR "nettle/version.h" HAVE_NETTLE_VERSION_H)
-	CHECK_SYMBOL_EXISTS(nettle_version_major "nettle/version.h" HAVE_NETTLE_VERSION_FUNCTIONS)
-ENDIF(HAVE_NETTLE_3)
+CHECK_C_SOURCE_COMPILES("
+#include <nettle/version.h>
+#if NETTLE_VERSION_MAJOR < 4
+#  error Nettle 4.0 or later is required.
+#endif
+int main(void) { return 0; }
+" HAVE_NETTLE_4)
+IF(NOT HAVE_NETTLE_4)
+	MESSAGE(FATAL_ERROR "Nettle 4.0 or later is required.")
+ENDIF(NOT HAVE_NETTLE_4)
 SET(CMAKE_REQUIRED_INCLUDES "${OLD_CMAKE_REQUIRED_INCLUDES}")
 SET(CMAKE_REQUIRED_LIBRARIES "${OLD_CMAKE_REQUIRED_LIBRARIES}")
 UNSET(OLD_CMAKE_REQUIRED_INCLUDES)

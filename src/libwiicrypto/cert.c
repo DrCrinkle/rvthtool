@@ -277,12 +277,12 @@ static int cert_verify_int(const RVL_Cert *issuer_cert, const uint8_t *data, siz
 		struct sha1_ctx sha1;
 		sha1_init(&sha1);
 		sha1_update(&sha1, size - data_hash_offset, &data[data_hash_offset]);
-		sha1_digest(&sha1, SHA1_DIGEST_SIZE, digest);
+		sha1_digest(&sha1, digest);
 	} else {
 		struct sha256_ctx sha256;
 		sha256_init(&sha256);
 		sha256_update(&sha256, size - data_hash_offset, &data[data_hash_offset]);
-		sha256_digest(&sha256, SHA256_DIGEST_SIZE, digest);
+		sha256_digest(&sha256, digest);
 	}
 
 	if (memcmp(digest, &buf[sig_hash_offset], hash_digest_size) != 0) {
@@ -442,7 +442,7 @@ int cert_fakesign_ticket(uint8_t *ticket_u8, size_t size)
 		// If the first byte is 0, we're done.
 		static const size_t signing_offset = offsetof(RVL_Ticket, issuer);
 		sha1_update(&sha1, size - signing_offset, (const uint8_t*)(&ticket_u8[signing_offset]));
-		sha1_digest(&sha1, sizeof(digest), digest);
+		sha1_digest(&sha1, digest);
 	} while (digest[0] != 0 && ++(*fake) != 0);
 
 	// TODO: If the first byte of the hash is not 0, failed.
@@ -493,7 +493,7 @@ int cert_fakesign_tmd(uint8_t *tmd, size_t size)
 		// If the first byte is 0, we're done.
 		sha1_update(&sha1, size - offsetof(RVL_TMD_Header, issuer),
 			&tmd[offsetof(RVL_TMD_Header, issuer)]);
-		sha1_digest(&sha1, sizeof(digest), digest);
+		sha1_digest(&sha1, digest);
 	} while (digest[0] != 0 && ++(*fake) != 0);
 
 	// TODO: If the first byte of the hash is not 0, failed.
@@ -551,7 +551,7 @@ int cert_realsign_ticketOrTMD(uint8_t *data, size_t size, const RSA2048PrivateKe
 		sha1_init(&sha1);
 		sha1_update(&sha1, size - offsetof(RVL_Sig_RSA2048, issuer),
 			&data[offsetof(RVL_Sig_RSA2048, issuer)]);
-		sha1_digest(&sha1, SHA1_DIGEST_SIZE, hash);
+		sha1_digest(&sha1, hash);
 	} else {
 		// Calculate the SHA-256 hash.
 		struct sha256_ctx sha256;
@@ -559,7 +559,7 @@ int cert_realsign_ticketOrTMD(uint8_t *data, size_t size, const RSA2048PrivateKe
 		sha256_init(&sha256);
 		sha256_update(&sha256, size - offsetof(RVL_Sig_RSA2048, issuer),
 			&data[offsetof(RVL_Sig_RSA2048, issuer)]);
-		sha256_digest(&sha256, SHA256_DIGEST_SIZE, hash);
+		sha256_digest(&sha256, hash);
 	}
 
 	// Sign the TMD.

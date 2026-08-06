@@ -27,13 +27,4 @@
 /* Define to 1 if we're using nettle for decryption. */
 #cmakedefine HAVE_NETTLE 1
 
-/* Define to 1 if we're using nettle and it is v3.0 or later. */
-#cmakedefine HAVE_NETTLE_3 1
-
-/* Define to 1 if "nettle/version.h" is present. */
-#cmakedefine HAVE_NETTLE_VERSION_H
-
-/* Define to 1 if nettle version functions are present. */
-#cmakedefine HAVE_NETTLE_VERSION_FUNCTIONS
-
 #endif /* __RVTHTOOL_NETTLE_CONFIG_H__ */

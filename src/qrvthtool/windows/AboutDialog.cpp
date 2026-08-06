@@ -26,9 +26,7 @@ using std::array;
 #include <QtCore/QCoreApplication>
 #include <QScrollArea>
 
-#ifdef HAVE_NETTLE_VERSION_H
-#  include <nettle/version.h>
-#endif /* HAVE_NETTLE_VERSION_H */
+#include <nettle/version.h>
 
 // Linebreaks
 #define BR "<br/>\n"
@@ -279,49 +277,22 @@ void AboutDialogPrivate::initLibrariesTab(void)
 
 	/** nettle **/
 	sLibraries += ql1BRBR;
-	int nettle_major, nettle_minor;
-#if defined(HAVE_NETTLE_VERSION_H)
-	nettle_major = NETTLE_VERSION_MAJOR;
-	nettle_minor = NETTLE_VERSION_MINOR;
-#elif defined(HAVE_NETTLE_3)
-	nettle_major = 3;
-	nettle_minor = 0;
-#else
-	nettle_major = 2;
-	nettle_minor = 0;	// NOTE: handle as "2.x"
-#endif
-
 	const QString nettleVersion(QStringLiteral("GNU Nettle %1.%2"));
-	QString nettleVersionCompiled = nettleVersion.arg(nettle_major);
-#ifdef HAVE_NETTLE_3
-	nettleVersionCompiled = nettleVersionCompiled.arg(nettle_minor);
-#else /* !HAVE_NETTLE_3 */
-	nettleVersionCompiled = nettleVersionCompiled.arg(QChar(L'x'));
-#endif /* HAVE_NETTLE_3 */
+	const QString nettleVersionCompiled = nettleVersion
+		.arg(NETTLE_VERSION_MAJOR)
+		.arg(NETTLE_VERSION_MINOR);
 
 	sLibraries += sCompiledWith.arg(nettleVersionCompiled);
 	sLibraries += ql1BR;
 
-#if defined(HAVE_NETTLE_VERSION_H) && defined(HAVE_NETTLE_VERSION_FUNCTIONS)
 	QString nettleVersionUsing = nettleVersion
 		.arg(nettle_version_major())
 		.arg(nettle_version_minor());
 	sLibraries += sUsingDll.arg(nettleVersionUsing);
 	sLibraries += ql1BR;
-#endif /* HAVE_NETTLE_VERSION_H && HAVE_NETTLE_VERSION_FUNCTIONS */
 
-#ifdef HAVE_NETTLE_3
-	if (nettle_minor >= 1) {
-		sLibraries += QStringLiteral("Copyright (C) 2001-2024 Niels Möller.<br/><a href='https://www.lysator.liu.se/~nisse/nettle/'>https://www.lysator.liu.se/~nisse/nettle/</a><br/>");
-	} else {
-		sLibraries += QStringLiteral("Copyright (C) 2001-2014 Niels Möller.<br/><a href='https://www.lysator.liu.se/~nisse/nettle/'>https://www.lysator.liu.se/~nisse/nettle/</a><br/>");
-	}
+	sLibraries += QStringLiteral("Copyright (C) 2001-2024 Niels Möller.<br/><a href='https://www.lysator.liu.se/~nisse/nettle/'>https://www.lysator.liu.se/~nisse/nettle/</a><br/>");
 	sLibraries += sLicenses.arg(QStringLiteral("GNU LGPL v3+, GNU GPL v2+"));
-#else /* !HAVE_NETTLE_3 */
-	sLibraries += sCompiledWith.arg(QStringLiteral("GNU Nettle 2.x"));
-	sLibraries += QStringLiteral("<br/>Copyright (C) 2001-2013 Niels Möller.<br/><a href='https://www.lysator.liu.se/~nisse/nettle/'>https://www.lysator.liu.se/~nisse/nettle/</a><br/>");;
-	sLibraries += sLicense.arg(QStringLiteral("GNU LGPL v2.1+"));
-#endif /* HAVE_NETTLE_3 */
 
 	/** getopt_msvc (TODO) **/
 

@@ -259,7 +259,7 @@ static int verify_content(const TCHAR *nus_dir, const uint8_t title_key[16], con
 
 		// Finalize the SHA-1 and compare it.
 		uint8_t digest[SHA1_DIGEST_SIZE];
-		sha1_digest(&sha1, sizeof(digest), digest);
+		sha1_digest(&sha1, digest);
 		_fputts(_T("- Expected SHA-1: "), stdout);
 		for (size_t size = 0; size < sizeof(entry->sha1_hash); size++) {
 			_tprintf(_T("%02x"), entry->sha1_hash[size]);
@@ -344,7 +344,7 @@ static int verify_content(const TCHAR *nus_dir, const uint8_t title_key[16], con
 			// Verify the H0 hash.
 			sha1_init(&sha1);
 			sha1_update(&sha1, sizeof(block->data), block->data);
-			sha1_digest(&sha1, sizeof(digest), digest);
+			sha1_digest(&sha1, digest);
 			if (memcmp(digest, pHashH0_expected, sizeof(digest)) != 0) {
 				// TODO: Print an error here?
 				//fprintf(stderr, "- *** ERROR: H0 hash bad at block %u\n", block_number);
@@ -357,7 +357,7 @@ static int verify_content(const TCHAR *nus_dir, const uint8_t title_key[16], con
 				// TODO: Verify that the other identical H0 hash tables match.
 				sha1_init(&sha1);
 				sha1_update(&sha1, sizeof(block->hashes.h0), &block->hashes.h0[0][0]);
-				sha1_digest(&sha1, sizeof(digest), digest);
+				sha1_digest(&sha1, digest);
 
 				unsigned int h1_idx = (block_number / 16) % 16;
 				if (memcmp(digest, block->hashes.h1[h1_idx], sizeof(digest)) != 0) {
@@ -370,7 +370,7 @@ static int verify_content(const TCHAR *nus_dir, const uint8_t title_key[16], con
 				// TODO: Verify that the other identical H1 hash tables match.
 				sha1_init(&sha1);
 				sha1_update(&sha1, sizeof(block->hashes.h1), &block->hashes.h1[0][0]);
-				sha1_digest(&sha1, sizeof(digest), digest);
+				sha1_digest(&sha1, digest);
 
 				unsigned int h2_idx = (block_number / (16*16)) % 16;
 				if (memcmp(digest, block->hashes.h2[h2_idx], sizeof(digest)) != 0) {
@@ -383,7 +383,7 @@ static int verify_content(const TCHAR *nus_dir, const uint8_t title_key[16], con
 				// TODO: Verify that the other identical H2 hash tables match.
 				sha1_init(&sha1);
 				sha1_update(&sha1, sizeof(block->hashes.h2), &block->hashes.h2[0][0]);
-				sha1_digest(&sha1, sizeof(digest), digest);
+				sha1_digest(&sha1, digest);
 
 				unsigned int h3_byte_pos = (block_number / (16*16*16)) * SHA1_DIGEST_SIZE;
 				if (h3_byte_pos + SHA1_DIGEST_SIZE > hash_h3_len) {
@@ -411,7 +411,7 @@ static int verify_content(const TCHAR *nus_dir, const uint8_t title_key[16], con
 		sha1_ctx sha1_h4;
 		sha1_init(&sha1_h4);
 		sha1_update(&sha1_h4, hash_h3_len, hash_h3.get());
-		sha1_digest(&sha1_h4, digest.size(), digest.data());
+		sha1_digest(&sha1_h4, digest.data());
 		_fputts(_T("- Expected SHA-1: "), stdout);
 		for (size_t size = 0; size < sizeof(entry->sha1_hash); size++) {
 			_tprintf(_T("%02x"), entry->sha1_hash[size]);
@@ -602,7 +602,7 @@ int print_nus_info(const TCHAR *nus_dir, bool verify)
 		uint8_t digest[SHA256_DIGEST_SIZE];
 		sha256_init(&sha256);
 		sha256_update(&sha256, sizeof(*cinfotbl), reinterpret_cast<const uint8_t*>(cinfotbl));
-		sha256_digest(&sha256, sizeof(digest), digest);
+		sha256_digest(&sha256, digest);
 
 		if (!memcmp(digest, pTmdHeader->contentInfo_sha256, sizeof(digest))) {
 			// Check the hashes of each content info section.
@@ -630,7 +630,7 @@ int print_nus_info(const TCHAR *nus_dir, bool verify)
 				// Hash the contents.
 				sha256_init(&sha256);
 				sha256_update(&sha256, len, &tmd_data[pos]);
-				sha256_digest(&sha256, sizeof(digest), digest);
+				sha256_digest(&sha256, digest);
 				if (memcmp(digest, cinfo->sha256, sizeof(digest)) != 0) {
 					// Content hashes are invalid.
 					// TODO: Show a specific error?

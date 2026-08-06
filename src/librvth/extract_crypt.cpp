@@ -90,7 +90,7 @@ static int rvth_encrypt_group(AesCtx *aesw, const uint8_t *pInBuf,
 		// Calculate the H0 hashes.
 		for (j = 0; j < 31; j++, pData += 1024, pH0 += SHA1_DIGEST_SIZE) {
 			sha1_update(&sha1, 1024, pData);
-			sha1_digest(&sha1, SHA1_DIGEST_SIZE, pH0);
+			sha1_digest(&sha1, pH0);
 		}
 
 		// Zero out the post-H0 padding.
@@ -107,7 +107,7 @@ static int rvth_encrypt_group(AesCtx *aesw, const uint8_t *pInBuf,
 		// in the first sector's H1 table.
 		for (j = i; j < i+8; j++, pH1 += SHA1_DIGEST_SIZE) {
 			sha1_update(&sha1, sizeof(sbuf[j].hashes.H0), sbuf[j].hashes.H0[0]);
-			sha1_digest(&sha1, SHA1_DIGEST_SIZE, pH1);
+			sha1_digest(&sha1, pH1);
 		}
 		memset(sbuf0->hashes.pad_H1, 0, sizeof(sbuf0->hashes.pad_H1));
 
@@ -123,7 +123,7 @@ static int rvth_encrypt_group(AesCtx *aesw, const uint8_t *pInBuf,
 	sbuf_tmp = sbuf;
 	for (i = 0; i < 8; i += 1, sbuf_tmp += 8) {
 		sha1_update(&sha1, sizeof(sbuf_tmp->hashes.H1), sbuf_tmp->hashes.H1[0]);
-		sha1_digest(&sha1, SHA1_DIGEST_SIZE, sbuf[0].hashes.H2[i]);
+		sha1_digest(&sha1, sbuf[0].hashes.H2[i]);
 	}
 	memset(sbuf[0].hashes.pad_H2, 0, sizeof(sbuf[0].hashes.pad_H2));
 
@@ -141,7 +141,7 @@ static int rvth_encrypt_group(AesCtx *aesw, const uint8_t *pInBuf,
 
 	// Calculate the H3 hash.
 	sha1_update(&sha1, sizeof(sbuf[0].hashes.H2), sbuf[0].hashes.H2[0]);
-	sha1_digest(&sha1, SHA1_DIGEST_SIZE, pH3);
+	sha1_digest(&sha1, pH3);
 
 	// Encrypt sector 0's hashes.
 	aesw_set_iv(aesw, iv, sizeof(iv));
@@ -479,7 +479,7 @@ int RvtH::copyToGcm_doCrypt(RvtH *rvth_dest, unsigned int bank_src,
 	content->size = cpu_to_be64(0x3F8000);
 	sha1_init(&sha1);
 	sha1_update(&sha1, sizeof(*H3_tbl), (const uint8_t*)H3_tbl);
-	sha1_digest(&sha1, sizeof(content->sha1_hash), content->sha1_hash);
+	sha1_digest(&sha1, content->sha1_hash);
 
 	// Write the partition header and H3 table.
 	// TODO: Specific callback notice?

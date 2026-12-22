@@ -46,6 +46,10 @@ typedef enum {
 	// NDEV option.
 	RVTH_ERROR_NDEV_GCN_NOT_SUPPORTED	= 26,	// NDEV headers for GCN are currently not supported
 
+	// WIA/RVZ errors.
+	RVTH_ERROR_WIA_UNSUPPORTED_COMPRESSION	= 27,	// Compression method is unsupported or not compiled in
+	RVTH_ERROR_WIA_CORRUPTED		= 28,	// WIA/RVZ container is corrupted or inconsistent
+
 	RVTH_ERROR_MAX
 } RvtH_Errors;
 

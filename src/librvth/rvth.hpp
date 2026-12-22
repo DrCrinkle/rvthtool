@@ -77,6 +77,10 @@ typedef struct _RvtH_BankEntry {
 	RVL_VolumeGroupTable vg_orig;	// Original volume group table, in host-endian.
 	unsigned int pt_count;		// Number of entries in ptbl.
 	struct _pt_entry_t *ptbl;	// Partition table.
+
+	// Without an NHCD extent, lba_len is a lower bound (0 if unknown),
+	// never an extraction length. Wii_SL then means only Wii magic was found.
+	bool extent_unknown;
 } RvtH_BankEntry;
 
 /** Progress callback for write functions **/
@@ -206,6 +210,10 @@ public:
 	~RvtH();
 
 private:
+	friend class RvtHPrivate;
+	// Private, uncommitted view used to finish a bank before publishing it.
+	RvtH();
+	RvtH(const TCHAR *filename, uint32_t lba_len, int *pErr, class StagedOutput *output);
 	RvtHPrivate *const d_ptr;
 	DISABLE_COPY(RvtH);
 

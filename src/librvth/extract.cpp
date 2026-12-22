@@ -8,6 +8,7 @@
 
 #include "rvth.hpp"
 #include "rvth_p.hpp"
+#include "StagedOutput.hpp"
 #include "rvth_error.h"
 
 #include "ptbl.h"
@@ -32,6 +33,7 @@
 #include <ctime>
 
 // C++ includes
+#include <algorithm>
 #include <memory>
 #include <string>
 using std::unique_ptr;
@@ -60,27 +62,7 @@ static int64_t getDiskFreeSpace_lba(const TCHAR *filename)
 	int64_t freeSpace_lba = 0;
 	int ret;
 
-	// Check if the file exists already.
-	// If it does, it will be overwritten, so we can
-	// add its size to the free space.
-#ifdef _WIN32
-	struct _stati64 sbuf;
-	ret = ::_tstati64(filename, &sbuf);
-#else /* !_WIN32 */
-	struct stat sbuf;
-	ret = ::stat(filename, &sbuf);
-#endif /* _WIN32 */
-	if (ret == 0) {
-		// POSIX has st_blocks, which is *allocated* 512-byte blocks.
-		// Windows does not, so use the full size on Windows.
-		// TODO: CMake check? (https://cmake.org/cmake/help/v3.0/module/CheckStructHasMember.html)
-#ifdef _WIN32
-		freeSpace_lba  = static_cast<int64_t>(sbuf.st_size) / 512;
-		freeSpace_lba += (sbuf.st_size % 512 != 0);
-#else /* !_WIN32 */
-		freeSpace_lba  = static_cast<int64_t>(sbuf.st_blocks);
-#endif /* _WIN32 */
-	}
+	// The previous output remains allocated until the staged copy commits.
 
 #ifdef _WIN32
 	// Remove the filename portion.
@@ -153,6 +135,8 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 
 	// Destination disc image.
 	RvtH_BankEntry *entry_dest;
+	off64_t previousSize;
+	bool overwrite;
 
 	if (!rvth_dest) {
 		errno = EINVAL;
@@ -206,11 +190,21 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 		goto end;
 	}
 
-	// FIXME: If the file existed and wasn't 0 bytes,
-	// either truncate it or don't do sparse writes.
-
-	// Make this a sparse file.
 	entry_dest = &rvth_dest->d_ptr->entries[0];
+	if (entry_src->extent_unknown || !entry_src->reader || !entry_dest->reader ||
+	    !entry_src->lba_len || entry_dest->reader->lba_len() != entry_src->lba_len ||
+	    !rvth_dest->d_ptr->file->isWritable() || this == rvth_dest) {
+		ret = -EINVAL;
+		goto end;
+	}
+	// Skipping zero runs is only correct on a fresh payload. Direct library
+	// callers can retry on the same writable output without truncating it.
+	previousSize = rvth_dest->d_ptr->file->size();
+	if (previousSize < 0) {
+		ret = -EIO;
+		goto end;
+	}
+	overwrite = previousSize > LBA_TO_BYTES(entry_dest->reader->lba_start());
 	ret = rvth_dest->d_ptr->file->makeSparse(LBA_TO_BYTES(entry_dest->lba_len));
 	if (ret != 0) {
 		// Error managing the sparse file.
@@ -257,8 +251,8 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 	}
 
 	// TODO: Optimize seeking? (Reader::write() seeks every time.)
-	lba_buf_max = entry_dest->lba_len & ~(LBA_COUNT_BUF-1);
-	lba_nonsparse = 0;
+	lba_buf_max = lba_copy_len & ~(LBA_COUNT_BUF-1);
+	lba_nonsparse = ~0U;
 	for (lba_count = 0; lba_count < lba_buf_max; lba_count += LBA_COUNT_BUF) {
 		if (callback) {
 			bool bRet;
@@ -272,8 +266,8 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 			}
 		}
 
-		// TODO: Error handling.
-		entry_src->reader->read(buf, lba_count, LBA_COUNT_BUF);
+		ret = entry_src->reader->readExact(buf, lba_count, LBA_COUNT_BUF);
+		if (ret != 0) goto end;
 
 		if (lba_count == 0) {
 			// Make sure we copy the disc header in if the
@@ -289,6 +283,12 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 			}
 		}
 
+		if (overwrite) {
+			ret = entry_dest->reader->writeExact(buf, lba_count, LBA_COUNT_BUF);
+			if (ret != 0) goto end;
+			lba_nonsparse = lba_count + LBA_COUNT_BUF - 1;
+			continue;
+		}
 		// Write the non-empty 4 KB blocks.
 		// NOTE: Adjacent non-empty blocks are coalesced into a single
 		// write() call, since Reader::write() seeks every time. Empty
@@ -300,8 +300,8 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 		{
 			const uint32_t lba_run = lba_count + (run_start / 512);
 			const uint32_t lba_run_len = run_size / 512;
-			entry_dest->reader->write(&buf[run_start], lba_run, lba_run_len);
-			//entry_dest->reader->flush();
+			ret = entry_dest->reader->writeExact(&buf[run_start], lba_run, lba_run_len);
+			if (ret != 0) goto end;
 			lba_nonsparse = lba_run + lba_run_len - 1;
 		}
 	}
@@ -322,19 +322,24 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 				goto end;
 			}
 		}
-		entry_src->reader->read(buf, lba_count, lba_left);
+		ret = entry_src->reader->readExact(buf, lba_count, lba_left);
+		if (ret != 0) goto end;
 
-		// Write the non-empty 512-byte blocks.
-		// NOTE: As above, adjacent non-empty blocks are coalesced.
+		if (overwrite) {
+			ret = entry_dest->reader->writeExact(buf, lba_count, lba_left);
+			if (ret != 0) goto end;
+			lba_nonsparse = lba_copy_len - 1;
+		}
+		// Only fresh destinations can skip zero sectors.
 		unsigned int run_start, run_size;
-		for (unsigned int sprs = 0;
+		for (unsigned int sprs = overwrite ? sz_left : 0;
 		     d_ptr->findNextSparseRun(buf, sz_left, 512, sprs, &run_start, &run_size);
 		     sprs = run_start + run_size)
 		{
 			const uint32_t lba_run = lba_count + (run_start / 512);
 			const uint32_t lba_run_len = run_size / 512;
-			entry_dest->reader->write(&buf[run_start], lba_run, lba_run_len);
-			//entry_dest->reader->flush();
+			ret = entry_dest->reader->writeExact(&buf[run_start], lba_run, lba_run_len);
+			if (ret != 0) goto end;
 			lba_nonsparse = lba_run + lba_run_len - 1;
 		}
 	}
@@ -356,14 +361,12 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 		// Last LBA was sparse.
 		// We'll need to write an actual zero block.
 		// TODO: Maybe not needed if ftruncate() succeeded?
-		// TODO: Check for errors.
 		memset(buf, 0, 512);
-		entry_dest->reader->write(buf, lba_copy_len-1, 1);
-		//entry_dest->reader->flush();
+		ret = entry_dest->reader->writeExact(buf, lba_copy_len-1, 1);
+		if (ret != 0) goto end;
 	}
 
-	// Flush the destination device.
-	entry_dest->reader->flush();
+	ret = entry_dest->reader->flush();
 
 end:
 	free(buf);
@@ -405,6 +408,11 @@ int RvtH::extract(unsigned int bank, const TCHAR *filename,
 
 	// Create a standalone disc image.
 	RvtH_BankEntry *const entry = &d_ptr->entries[bank];
+	if (entry->extent_unknown || entry->type == RVTH_BankType_Unknown)
+		return RVTH_ERROR_BANK_UNKNOWN;
+	if (entry->type == RVTH_BankType_Empty) return RVTH_ERROR_BANK_EMPTY;
+	if (entry->type == RVTH_BankType_Wii_DL_Bank2) return RVTH_ERROR_BANK_DL_2;
+	if (!entry->reader || !entry->reader->isOpen() || !entry->lba_len) return -EIO;
 	const bool unenc_to_enc = (entry->type >= RVTH_BankType_Wii_SL &&
 				   entry->crypto_type == RVL_CryptoType_None &&
 				   recrypt_key > RVL_CryptoType_Unknown);
@@ -458,8 +466,13 @@ int RvtH::extract(unsigned int bank, const TCHAR *filename,
 		return -ENOSPC;
 	}
 
-	int ret = 0;
-	unique_ptr<RvtH> rvth_dest(new RvtH(filename, gcm_lba_len, &ret));
+	StagedOutput output;
+	const TCHAR *const source = d_ptr->file->filename();
+	int ret = d_ptr->file->checkIdentity(source);
+	if (ret != 0) return ret;
+	ret = output.begin(source, filename);
+	if (ret != 0) return ret;
+	unique_ptr<RvtH> rvth_dest(new RvtH(output.path(), gcm_lba_len, &ret, &output));
 	if (!rvth_dest->isOpen()) {
 		// Error creating the standalone disc image.
 		errno = EIO;
@@ -471,7 +484,6 @@ int RvtH::extract(unsigned int bank, const TCHAR *filename,
 
 	if (flags & RVTH_EXTRACT_PREPEND_SDK_HEADER) {
 		// Prepend 32k to the GCM.
-		size_t size;
 		Reader *const reader = rvth_dest->d_ptr->entries[0].reader;
 		uint8_t *const sdk_header = static_cast<uint8_t*>(calloc(1, SDK_HEADER_SIZE_BYTES));
 		if (!sdk_header) {
@@ -510,18 +522,9 @@ int RvtH::extract(unsigned int bank, const TCHAR *filename,
 				return RVTH_ERROR_BANK_UNKNOWN;
 		}
 
-		size = reader->write(sdk_header, 0, SDK_HEADER_SIZE_LBA);
-		reader->flush();
-		if (size != SDK_HEADER_SIZE_LBA) {
-			// Write error.
-			int ret = -errno;
-			if (ret == 0) {
-				ret = -EIO;
-			}
-			free(sdk_header);
-			return ret;
-		}
+		ret = reader->writeExact(sdk_header, 0, SDK_HEADER_SIZE_LBA);
 		free(sdk_header);
+		if (ret != 0) return ret;
 
 		// Remove the SDK header from the reader's offsets.
 		reader->lba_adjust(SDK_HEADER_SIZE_LBA);
@@ -541,7 +544,10 @@ int RvtH::extract(unsigned int bank, const TCHAR *filename,
 		}
 	}
 
-	return ret;
+	if (ret != 0) return ret;
+	ret = rvth_dest->d_ptr->file->close();
+	if (ret != 0) return ret;
+	return output.commit();
 }
 
 /**
@@ -556,31 +562,36 @@ int RvtH::extract(unsigned int bank, const TCHAR *filename,
 int RvtH::copyToHDD(RvtH *rvth_dest, unsigned int bank_dest,
 	unsigned int bank_src, RvtH_Progress_Callback callback, void *userdata)
 {
+	if (!rvth_dest || rvth_dest == this) return -EINVAL;
+	return rvth_dest->d_ptr->importBank(this, bank_dest, bank_src, callback, userdata, nullptr);
+}
+
+RvtH::RvtH() : d_ptr(new RvtHPrivate(this)) { }
+
+int RvtHPrivate::importBank(RvtH *source, unsigned int bank_dest, unsigned int bank_src,
+	RvtH_Progress_Callback callback, void *userdata, const int *iosForce)
+{
 	uint32_t lba_copy_len;	// Total number of LBAs to copy. (entry_src->lba_len)
 	uint32_t lba_count;
-	uint32_t lba_buf_max;	// Highest LBA that can be written using the buffer.
-
 	// Callback state
 	RvtH_Progress_State state;
 
 	int ret = 0;	// errno or RvtH_Errors
 
-	if (!rvth_dest) {
-		errno = EINVAL;
-		return -EINVAL;
-	} else if (bank_src >= bankCount() ||
-		   bank_dest >= rvth_dest->bankCount())
-	{
+	if (!source || source == q_ptr) return -EINVAL;
+	WriteClaim claim(this);
+	if (!claim) return -EBUSY;
+	if (bank_src >= source->bankCount() || bank_dest >= bankCount()) {
 		errno = ERANGE;
 		return -ERANGE;
-	} else if (!rvth_dest->isHDD()) {
+	} else if (!isHDD()) {
 		// Destination is not an HDD.
 		errno = EIO;
 		return RVTH_ERROR_NOT_HDD_IMAGE;
 	}
 
 	// Check if the source bank can be imported.
-	const RvtH_BankEntry *const entry_src = &d_ptr->entries[bank_src];
+	const RvtH_BankEntry *const entry_src = source->bankEntry(bank_src);
 	switch (entry_src->type) {
 		case RVTH_BankType_GCN:
 		case RVTH_BankType_Wii_SL:
@@ -607,9 +618,11 @@ int RvtH::copyToHDD(RvtH *rvth_dest, unsigned int bank_dest,
 	}
 
 	// Get the bank count of the destination RVT-H device.
-	const unsigned int bank_count_dest = rvth_dest->bankCount();
+	const unsigned int bank_count_dest = bankCount();
 	// Destination bank entry.
-	RvtH_BankEntry *const entry_dest = &rvth_dest->d_ptr->entries[bank_dest];
+	RvtH_BankEntry *const entry_dest = &entries[bank_dest];
+	const bool ownsTail = entry_dest->is_deleted && entry_dest->type == RVTH_BankType_Wii_DL &&
+		bank_dest + 1 < bank_count_dest && entries[bank_dest+1].type == RVTH_BankType_Wii_DL_Bank2;
 
 	// Source image length cannot be larger than a single bank.
 	RvtH_BankEntry *entry_dest2 = nullptr;
@@ -644,24 +657,22 @@ int RvtH::copyToHDD(RvtH *rvth_dest, unsigned int bank_dest,
 		}
 
 		// Check that the second bank is empty or deleted.
-		entry_dest2 = &rvth_dest->d_ptr->entries[bank_dest+1];
-		if (entry_dest2->type != RVTH_BankType_Empty &&
+		entry_dest2 = &entries[bank_dest+1];
+		if (!ownsTail && entry_dest2->type != RVTH_BankType_Empty &&
 		    !entry_dest2->is_deleted)
 		{
 			errno = EEXIST;
 			return RVTH_ERROR_BANK2DL_NOT_EMPTY_OR_DELETED;
 		}
 
-		// Verify that the two banks are contiguous.
-		// FIXME: This should always be the case except for bank 1 on
-		// devices with non-extended bank tables. lba_len is reduced
-		// if the bank originally had a GameCube image, so we can't
-		// check this right now.
-		/*if (entry_dest->lba_start + entry_dest->lba_len != entry_dest2->lba_start) {
-			// Not contiguous.
-			errno = EIO;
-			return RVTH_ERROR_IMPORT_DL_NOT_CONTIGUOUS;
-		}*/
+		// A deleted image length is not its physical slot capacity.
+		if (static_cast<uint64_t>(entry_dest->lba_start) + NHCD_BANK_SIZE_LBA !=
+		    NHCD_BANK_START_LBA(bank_dest + 1, bank_count_dest)) return -EIO;
+		if (!ownsTail && entry_dest2->lba_start != NHCD_BANK_START_LBA(bank_dest + 1, bank_count_dest))
+			return -EIO;
+		// Do not split a different deleted DL reservation.
+		if (!ownsTail && entry_dest2->type == RVTH_BankType_Wii_DL)
+			return RVTH_ERROR_BANK2DL_NOT_EMPTY_OR_DELETED;
 
 		// Verify that the image fits in two banks.
 		if (entry_src->lba_len > NHCD_BANK_SIZE_LBA*2) {
@@ -695,79 +706,40 @@ int RvtH::copyToHDD(RvtH *rvth_dest, unsigned int bank_dest,
 		return RVTH_ERROR_BANK_NOT_EMPTY_OR_DELETED;
 	}
 
-	// Make the destination RVT-H object writable.
-	ret = rvth_dest->d_ptr->makeWritable();
-	if (ret != 0) {
-		// Could not make the RVT-H object writable.
-		int err;
-		if (ret < 0) {
-			err = -ret;
-		} else {
-			err = EROFS;
-		}
-		errno = err;
-		return err;
-	}
+	if (reservedByPrevious(bank_dest) || entry_src->extent_unknown ||
+	    !entry_src->reader || !entry_src->lba_len) return RVTH_ERROR_BANK_UNKNOWN;
+	ret = makeWritable();
+	if (ret != 0) return ret;
 
-	// Reset the reader for the bank.
-	if (entry_dest->reader) {
-		delete entry_dest->reader;
-		entry_dest->reader = nullptr;
-	}
-	// NOTE: Using the source LBA length, since we might be
-	// importing a dual-layer Wii image.
-	entry_dest->reader = Reader::open(rvth_dest->d_ptr->file,
-		entry_dest->lba_start, entry_src->lba_len);
-	if (!entry_dest->reader) {
-		// Cannot create a reader...
-		int err = errno;
-		if (err == 0) {
-			err = EIO;
-		}
-		errno = err;
-		return err;
-	}
-
-	if (entry_dest2) {
-		// Clear the second bank entry.
-		if (entry_dest2->reader) {
-			delete entry_dest2->reader;
-			entry_dest2->reader = nullptr;
-		}
-		entry_dest2->timestamp = -1;
-		entry_dest2->type = RVTH_BankType_Wii_DL_Bank2;
-		entry_dest2->region_code = 0xFF;
-		entry_dest2->is_deleted = false;
-		free(entry_dest2->ptbl);
-		entry_dest2->ptbl = nullptr;
-
-		// NOTE: We don't need to write the second bank table entry for,
-		// DL images, since it should already be empty and/or deleted.
-		// It has to be updated in memory for qrvthtool, though.
-	}
-
-	// Allocate the memory buffer.
+	// This single-image view shares the device but owns a fresh partition cache.
+	// It cannot publish an NHCD entry during post-processing.
+	RvtH staged;
+	staged.d_ptr->file = file;
+	staged.d_ptr->imageType = RVTH_ImageType_GCM;
+	staged.d_ptr->entries.resize(1);
+	auto &pending = staged.d_ptr->entries.front();
+	pending = *entry_src;
+	pending.reader = nullptr;
+	pending.ptbl = nullptr;
+	pending.pt_count = 0;
+	pending.vg_orig = {};
+	pending.lba_start = entry_dest->lba_start;
+	pending.is_deleted = false;
+	pending.reader = Reader::open(file, pending.lba_start, pending.lba_len);
+	if (!pending.reader || !pending.reader->isOpen()) return errno ? -errno : -EIO;
 	unique_ptr<uint8_t[]> buf(new uint8_t[BUF_SIZE]);
 
-	// Copy the bank table information.
-	entry_dest->lba_len	= entry_src->lba_len;
-	entry_dest->type	= entry_src->type;
-	entry_dest->region_code	= entry_src->region_code;
-	entry_dest->is_deleted	= false;
-	entry_dest->crypto_type	= entry_src->crypto_type;
-	entry_dest->ios_version	= entry_src->ios_version;
-	entry_dest->ticket	= entry_src->ticket;
-	entry_dest->tmd		= entry_src->tmd;
-
-	// Copy the disc header.
-	memcpy(&entry_dest->discHeader, &entry_src->discHeader, sizeof(entry_dest->discHeader));
-
-	// Timestamp.
-	if (entry_src->timestamp >= 0) {
-		entry_dest->timestamp = entry_src->timestamp;
-	} else {
-		entry_dest->timestamp = time(nullptr);
-	}
+	// Until a slot is touched its deleted contents remain recoverable. Once a
+	// write starts, discard the old cache even on failure, never resurrect it.
+	auto invalidate = [](RvtH_BankEntry &slot) {
+		const uint32_t start = slot.lba_start;
+		delete slot.reader;
+		free(slot.ptbl);
+		slot = {};
+		slot.lba_start = start;
+		slot.timestamp = -1;
+		slot.region_code = 0xFF;
+	};
 
 	// NOTE: We're only writing up to the source image file size.
 	// There's no point in wiping the rest of the bank.
@@ -775,8 +747,8 @@ int RvtH::copyToHDD(RvtH *rvth_dest, unsigned int bank_dest,
 
 	if (callback) {
 		// Initialize the callback state.
-		state.rvth = rvth_dest;
-		state.rvth_gcm = this;
+		state.rvth = q_ptr;
+		state.rvth_gcm = source;
 		state.bank_rvth = bank_dest;
 		state.bank_gcm = bank_src;
 		state.type = RVTH_PROGRESS_IMPORT;
@@ -784,37 +756,43 @@ int RvtH::copyToHDD(RvtH *rvth_dest, unsigned int bank_dest,
 		state.lba_total = lba_copy_len;
 	}
 
-	// TODO: Optimize seeking? (Reader::write() seeks every time.)
-	lba_buf_max = entry_dest->lba_len & ~(LBA_COUNT_BUF-1);
-	for (lba_count = 0; lba_count < lba_buf_max; lba_count += LBA_COUNT_BUF) {
+	// Recovery recognizes a deleted GameCube disc solely by its first sector.
+	// Do not make a partial payload recoverable after cancel + reopen.
+	const bool deferHeader = pending.type == RVTH_BankType_GCN;
+	uint8_t header[LBA_SIZE];
+	bool touchedSecond = false;
+	for (lba_count = 0; lba_count < lba_copy_len; ) {
 		if (callback) {
-			bool bRet;
 			state.lba_processed = lba_count;
-			bRet = callback(&state, userdata);
-			if (!bRet) {
-				// Stop processing.
-				errno = ECANCELED;
-				return -ECANCELED;
+			if (!callback(&state, userdata)) return -ECANCELED;
+		}
+		const uint32_t n = std::min(LBA_COUNT_BUF, lba_copy_len - lba_count);
+		ret = entry_src->reader->readExact(buf.get(), lba_count, n);
+		if (ret != 0) return ret;
+		if (lba_count == 0) {
+			if (deferHeader) {
+				memcpy(header, buf.get(), LBA_SIZE);
+				memset(buf.get(), 0, LBA_SIZE);
+			}
+			invalidate(*entry_dest);
+			if (ownsTail) {
+				auto &tail = entries[bank_dest + 1];
+				invalidate(tail);
+				tail.lba_start = NHCD_BANK_START_LBA(bank_dest + 1, bank_count_dest);
 			}
 		}
-
-		// TODO: Restore the disc header here if necessary?
-		// GCMs being imported generally won't have the first
-		// 16 KB zeroed out...
-
-		// TODO: Error handling.
-		entry_src->reader->read(buf.get(), lba_count, LBA_COUNT_BUF);
-		entry_dest->reader->write(buf.get(), lba_count, LBA_COUNT_BUF);
-		entry_dest->reader->flush();
+		if (entry_dest2 && !touchedSecond && lba_count + n > NHCD_BANK_SIZE_LBA) {
+			invalidate(*entry_dest2);
+			touchedSecond = true;
+		}
+		ret = pending.reader->writeExact(buf.get(), lba_count, n);
+		if (ret != 0) return ret;
+		lba_count += n;
 	}
-
-	// Process any remaining LBAs.
-	if (lba_count < lba_copy_len) {
-		const unsigned int lba_left = lba_copy_len - lba_count;
-		entry_src->reader->read(buf.get(), lba_count, lba_left);
-		entry_dest->reader->write(buf.get(), lba_count, lba_left);
-		entry_dest->reader->flush();
-	}
+	// All payload bytes must be durable before finalization. NHCD is a
+	// separate commit barrier; a per-MiB sync provides no earlier commit.
+	ret = pending.reader->flush();
+	if (ret != 0) return ret;
 
 	if (callback) {
 		bool bRet;
@@ -827,14 +805,37 @@ int RvtH::copyToHDD(RvtH *rvth_dest, unsigned int bank_dest,
 		}
 	}
 
-	// Flush the destination device.
-	entry_dest->reader->flush();
-
-	// Update the bank table.
-	// TODO: Check for errors.
-	rvth_dest->d_ptr->writeBankEntry(bank_dest);
-
-	// Finished importing the disc image.
+	if (deferHeader) {
+		ret = pending.reader->writeExact(header, 0, 1);
+		if (!ret) ret = pending.reader->flush();
+		if (ret != 0) return ret;
+	}
+	if (iosForce) {
+		const int ios = *iosForce;
+		if ((pending.type == RVTH_BankType_Wii_SL || pending.type == RVTH_BankType_Wii_DL) &&
+		    (pending.crypto_type == RVL_CryptoType_Retail || pending.crypto_type == RVL_CryptoType_Korean ||
+		     pending.crypto_type == RVL_CryptoType_vWii || pending.ticket.sig_status != RVL_SigStatus_OK ||
+		     pending.tmd.sig_status != RVL_SigStatus_OK || (ios >= 3 && pending.ios_version != ios))) {
+			ret = staged.recryptWiiPartitions(0, RVL_CryptoType_Debug, callback, userdata, ios);
+		} else {
+			ret = staged.d_ptr->recryptID(0);
+		}
+		if (ret != 0) return ret;
+		ret = pending.reader->flush();
+		if (ret != 0) return ret;
+	}
+	ret = writeBankEntry(bank_dest, &pending.timestamp, &pending);
+	if (ret != 0) {
+		// A short metadata write has an indeterminate outcome. Require reopen.
+		entry_dest->type = RVTH_BankType_Unknown;
+		if (entry_dest2) entry_dest2->type = RVTH_BankType_Unknown;
+		return ret;
+	}
+	std::swap(*entry_dest, pending);
+	if (entry_dest2) {
+		if (!touchedSecond) invalidate(*entry_dest2);
+		entry_dest2->type = RVTH_BankType_Wii_DL_Bank2;
+	}
 	return 0;
 }
 
@@ -885,33 +886,5 @@ int RvtH::import(unsigned int bank, const TCHAR *filename,
 	// Copy the bank from the source GCM to the HDD.
 	// TODO: HDD to HDD?
 	// NOTE: `bank` parameter starts at 0, not 1.
-	ret = rvth_src->copyToHDD(this, bank, 0, callback, userdata);
-	if (ret == 0) {
-		// Must convert to debug realsigned for use on RVT-H.
-		const RvtH_BankEntry *const entry = this->bankEntry(bank);
-		if (entry &&
-			(entry->type == RVTH_BankType_Wii_SL ||
-			 entry->type == RVTH_BankType_Wii_DL) &&
-			(entry->crypto_type == RVL_CryptoType_Retail ||
-			 entry->crypto_type == RVL_CryptoType_Korean ||
-			 entry->crypto_type == RVL_CryptoType_vWii ||
-		         entry->ticket.sig_status != RVL_SigStatus_OK ||
-			 entry->tmd.sig_status != RVL_SigStatus_OK ||
-			 (ios_force >= 3 && entry->ios_version != ios_force)))
-		{
-			// One of the following conditions:
-			// - Encryption: Retail, Korean, or vWii
-			// - Signature: Invalid
-			// - IOS requested does not match the TMD IOS
-			// Convert to Debug.
-			ret = recryptWiiPartitions(bank, RVL_CryptoType_Debug, callback, userdata, ios_force);
-		}
-		else
-		{
-			// No recryption needed.
-			// Write the identifier to indicate that this bank was imported.
-			ret = d_ptr->recryptID(bank);
-		}
-	}
-	return ret;
+	return d_ptr->importBank(rvth_src.get(), bank, 0, callback, userdata, &ios_force);
 }

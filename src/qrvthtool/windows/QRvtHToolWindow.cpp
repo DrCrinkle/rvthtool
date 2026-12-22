@@ -150,8 +150,10 @@ public:
 	QProgressBar *progressBar;
 
 	// Worker thread
-	QThread *workerThread;
+	QThread workerThread;
 	WorkerObject *workerObject;
+	void startWorker(WorkerObject::Operation operation, unsigned int bank, const QString &filename);
+	void stopWorker(void);
 
 	// UI busy counter
 	int uiBusyCounter;
@@ -174,11 +176,6 @@ public:
 	 * @param path Last path
 	 */
 	void setLastPath(const QString &path);
-
-public:
-	// Update status
-	bool updateStatus_didInitialUpdate;
-	int updateStatus_bank;
 
 public:
 	/**
@@ -208,14 +205,13 @@ QRvtHToolWindowPrivate::QRvtHToolWindowPrivate(QRvtHToolWindow *q)
 	, lblMessage(nullptr)
 	, btnCancel(nullptr)
 	, progressBar(nullptr)
-	, workerThread(nullptr)
 	, workerObject(nullptr)
 	, uiBusyCounter(0)
 	, taskbarButtonManager(nullptr)
 	, cfg(new ConfigStore(q))
-	, updateStatus_didInitialUpdate(false)
-	, updateStatus_bank(0)
 {
+	workerThread.setObjectName(QStringLiteral("workerThread"));
+
 	// Connect the RvtHModel slots.
 	QObject::connect(model, &RvtHModel::layoutChanged,
 			 q, &QRvtHToolWindow::rvthModel_layoutChanged);
@@ -234,15 +230,11 @@ QRvtHToolWindowPrivate::~QRvtHToolWindowPrivate()
 	// Save the configuration.
 	cfg->save();
 
-	if (workerThread) {
-		// Worker thread is still running...
-		// TODO: Cancel it instead of simply quitting.
-		workerThread->quit();
-		do {
-			workerThread->wait(250);
-		} while (workerThread->isRunning());
+	if (workerObject) {
+		workerObject->cancel();
+		stopWorker();
 	}
-	delete workerObject;
+	ui.bevBankEntryView->setBankEntry(nullptr);
 
 	// NOTE: Delete the RvtHModel first to prevent issues later.
 	delete model;
@@ -392,8 +384,9 @@ void QRvtHToolWindowPrivate::updateActionEnableStatus(void)
 		return;
 	}
 
-	// Enable Extract if the bank is *not* empty.
-	ui.actionExtract->setEnabled(entry->type != RVTH_BankType_Empty);
+	// A deleted Wii header alone does not establish a safe copy length.
+	ui.actionExtract->setEnabled(!entry->extent_unknown && entry->type >= RVTH_BankType_GCN &&
+		entry->type != RVTH_BankType_Wii_DL_Bank2);
 
 	// d->write_enabled indicates if we can use writing functions.
 	// True if using an actual RVT-H Reader with valid NHCD table;
@@ -410,7 +403,7 @@ void QRvtHToolWindowPrivate::updateActionEnableStatus(void)
 			// Enable Import and Undelete if the bank is deleted.
 			// Enable Delete if the bank is not deleted.
 			ui.actionImport->setEnabled(entry->is_deleted);
-			ui.actionUndelete->setEnabled(entry->is_deleted);
+			ui.actionUndelete->setEnabled(entry->is_deleted && !entry->extent_unknown);
 			ui.actionDelete->setEnabled(!entry->is_deleted);
 		}
 	} else {
@@ -662,7 +655,7 @@ int QRvtHToolWindowPrivate::selectedBankNumber(void) const
 const RvtH_BankEntry *QRvtHToolWindowPrivate::selectedBankEntry(void) const
 {
 	const int bank = selectedBankNumber();
-	return (bank >= 0) ? rvth->bankEntry(static_cast<unsigned int>(bank)) : nullptr;
+	return (bank >= 0) ? model->bankEntry(static_cast<unsigned int>(bank)) : nullptr;
 }
 
 /** QRvtHToolWindow **/
@@ -782,10 +775,11 @@ void QRvtHToolWindow::openRvtH(const QString &filename, bool isDevice)
 {
 	Q_D(QRvtHToolWindow);
 
+	if (d->uiBusyCounter > 0 || d->workerObject) {
+		return;
+	}
 	if (d->rvth) {
-		d->model->setRvtH(nullptr);
-		delete d->rvth;
-		d->rvth = nullptr;
+		closeRvtH();
 	}
 
 	// Processing...
@@ -892,11 +886,11 @@ void QRvtHToolWindow::openRvtH(const QString &filename, bool isDevice)
 void QRvtHToolWindow::closeRvtH(void)
 {
 	Q_D(QRvtHToolWindow);
-	if (!d->rvth) {
-		// Not open...
+	if (d->uiBusyCounter > 0 || d->workerObject || !d->rvth) {
 		return;
 	}
 
+	d->ui.bevBankEntryView->setBankEntry(nullptr);
 	d->model->setRvtH(nullptr);
 	delete d->rvth;
 	d->rvth = nullptr;
@@ -977,8 +971,7 @@ void QRvtHToolWindow::showEvent(QShowEvent *event)
 void QRvtHToolWindow::closeEvent(QCloseEvent *event)
 {
 	Q_D(QRvtHToolWindow);
-	if (d->uiBusyCounter > 0 || d->workerObject ||
-	    (d->workerThread && d->workerThread->isRunning())) {
+	if (d->uiBusyCounter > 0 || d->workerObject) {
 		// UI is busy, or the worker thread is running.
 		// Ignore the close event.
 		event->ignore();
@@ -1187,7 +1180,7 @@ void QRvtHToolWindow::on_actionExtract_triggered(void)
 {
 	Q_D(QRvtHToolWindow);
 
-	if (d->workerObject || (d->workerThread && d->workerThread->isRunning())) {
+	if (d->uiBusyCounter > 0 || d->workerObject || !d->rvth) {
 		// Worker thread is already running.
 		return;
 	}
@@ -1216,54 +1209,7 @@ void QRvtHToolWindow::on_actionExtract_triggered(void)
 		return;
 	}
 
-	// Disable the main UI widgets.
-	markUiBusy();
-
-	// Show the progress bar and cancel button.
-	d->btnCancel->setVisible(true);
-	d->progressBar->setVisible(true);
-	d->progressBar->setMaximum(100);
-	d->progressBar->setValue(0);
-
-	// Initial message.
-	const QString filenameOnly = d->getDisplayFilename(filename);
-	d->lblMessage->setText(tr("Extracting Bank %1 to %2:")
-		.arg(bank+1).arg(filenameOnly));
-
-	// Recryption key.
-	const int recryption_key = d->cboRecryptionKey->currentData().toInt();
-
-	// TODO: NDEV flag?
-	const unsigned int flags = 0;
-
-	// Update status.
-	// NOTE: We don't need to do an initial update for extract.
-	d->updateStatus_didInitialUpdate = true;
-	d->updateStatus_bank = bank;
-
-	// Create the worker thread and object.
-	d->workerThread = new QThread(this);
-	d->workerThread->setObjectName(QStringLiteral("workerThread"));
-	d->workerObject = new WorkerObject();
-	d->workerObject->setObjectName(QStringLiteral("workerObject"));
-	d->workerObject->moveToThread(d->workerThread);
-	d->workerObject->setRvtH(d->rvth);
-	d->workerObject->setBank(bank);
-	d->workerObject->setGcmFilename(filename);
-	d->workerObject->setRecryptionKey(recryption_key);
-	d->workerObject->setFlags(flags);
-
-	connect(d->workerThread, &QThread::started,
-		d->workerObject, &WorkerObject::doExtract);
-	connect(d->workerObject, &WorkerObject::updateStatus,
-		this, &QRvtHToolWindow::workerObject_updateStatus);
-	connect(d->workerObject, &WorkerObject::finished,
-		this, &QRvtHToolWindow::workerObject_finished);
-
-	// Start the thread.
-	// Progress will be updated using callback signals.
-	// TODO: Watchdog timer in case the thread fails?
-	d->workerThread->start();
+	d->startWorker(WorkerObject::Operation::Extract, bank, filename);
 }
 
 /**
@@ -1273,7 +1219,7 @@ void QRvtHToolWindow::on_actionImport_triggered(void)
 {
 	Q_D(QRvtHToolWindow);
 
-	if (d->workerObject || (d->workerThread && d->workerThread->isRunning())) {
+	if (d->uiBusyCounter > 0 || d->workerObject || !d->rvth) {
 		// Worker thread is already running.
 		return;
 	}
@@ -1301,46 +1247,52 @@ void QRvtHToolWindow::on_actionImport_triggered(void)
 		return;
 	}
 
-	// Disable the main UI widgets.
-	markUiBusy();
+	d->startWorker(WorkerObject::Operation::Import, bank, filename);
+}
 
-	// Show the progress bar and cancel button.
-	d->btnCancel->setVisible(true);
-	d->progressBar->setVisible(true);
-	d->progressBar->setMaximum(100);
-	d->progressBar->setValue(0);
+void QRvtHToolWindowPrivate::startWorker(WorkerObject::Operation operation,
+	unsigned int bank, const QString &imageFilename)
+{
+	Q_Q(QRvtHToolWindow);
+	// The file dialog ran a nested event loop. Recheck ownership before dispatch.
+	if (uiBusyCounter > 0 || workerObject || !rvth || selectedBankNumber() != static_cast<int>(bank)) {
+		return;
+	}
 
-	// Initial message.
-	const QString filenameOnly = d->getDisplayFilename(filename);
-	d->lblMessage->setText(tr("Importing %1 to Bank %2:")
-		.arg(filenameOnly).arg(bank+1));
+	workerObject = new WorkerObject();
+	workerObject->setObjectName(QStringLiteral("workerObject"));
+	workerObject->setRvtH(rvth);
+	workerObject->setBank(bank);
+	workerObject->setGcmFilename(imageFilename);
+	QObject::connect(workerObject, &WorkerObject::updateStatus,
+		q, &QRvtHToolWindow::workerObject_updateStatus);
+	QObject::connect(workerObject, &WorkerObject::finished,
+		q, &QRvtHToolWindow::workerObject_finished);
 
-	// Update status.
-	// NOTE: We *do* need to do an initial update for import.
-	d->updateStatus_didInitialUpdate = false;
-	d->updateStatus_bank = bank;
+	const QString filenameOnly = getDisplayFilename(imageFilename);
+	if (operation == WorkerObject::Operation::Extract) {
+		workerObject->setRecryptionKey(cboRecryptionKey->currentData().toInt());
+		lblMessage->setText(QRvtHToolWindow::tr("Extracting Bank %1 to %2:")
+			.arg(bank+1).arg(filenameOnly));
+	} else {
+		lblMessage->setText(QRvtHToolWindow::tr("Importing %1 to Bank %2:")
+			.arg(filenameOnly).arg(bank+1));
+	}
+	btnCancel->setVisible(true);
+	progressBar->setVisible(true);
+	progressBar->setMaximum(100);
+	progressBar->setValue(0);
+	q->markUiBusy();
+	workerObject->start(&workerThread, operation);
+}
 
-	// Create the worker thread and object.
-	d->workerThread = new QThread(this);
-	d->workerThread->setObjectName(QStringLiteral("workerThread"));
-	d->workerObject = new WorkerObject();
-	d->workerObject->setObjectName(QStringLiteral("workerObject"));
-	d->workerObject->moveToThread(d->workerThread);
-	d->workerObject->setRvtH(d->rvth);
-	d->workerObject->setBank(bank);
-	d->workerObject->setGcmFilename(filename);
-
-	connect(d->workerThread, &QThread::started,
-		d->workerObject, &WorkerObject::doImport);
-	connect(d->workerObject, &WorkerObject::updateStatus,
-		this, &QRvtHToolWindow::workerObject_updateStatus);
-	connect(d->workerObject, &WorkerObject::finished,
-		this, &QRvtHToolWindow::workerObject_finished);
-
-	// Start the thread.
-	// Progress will be updated using callback signals.
-	// TODO: Watchdog timer in case the thread fails?
-	d->workerThread->start();
+void QRvtHToolWindowPrivate::stopWorker(void)
+{
+	// Only the GUI requests thread exit. Withdraw the cancel target before
+	// QThread::finished disposes of it, then join before reading the banks.
+	workerObject = nullptr;
+	workerThread.quit();
+	workerThread.wait();
 }
 
 /**
@@ -1350,7 +1302,7 @@ void QRvtHToolWindow::on_actionDelete_triggered(void)
 {
 	Q_D(QRvtHToolWindow);
 
-	if (d->workerObject || (d->workerThread && d->workerThread->isRunning())) {
+	if (d->uiBusyCounter > 0 || d->workerObject || !d->rvth) {
 		// Worker thread is already running.
 		return;
 	}
@@ -1402,7 +1354,7 @@ void QRvtHToolWindow::on_actionUndelete_triggered(void)
 {
 	Q_D(QRvtHToolWindow);
 
-	if (d->workerObject || (d->workerThread && d->workerThread->isRunning())) {
+	if (d->uiBusyCounter > 0 || d->workerObject || !d->rvth) {
 		// Worker thread is already running.
 		return;
 	}
@@ -1488,7 +1440,7 @@ void QRvtHToolWindow::lstBankList_selectionModel_selectionChanged(
 	if (!selList.isEmpty()) {
 		// TODO: Sort proxy model like in mcrecover.
 		bank = d->proxyModel->mapToSource(selList[0]).row();
-		entry = d->rvth->bankEntry(bank);
+		entry = d->model->bankEntry(bank);
 	}
 
 	// Set the BankView's BankEntry to the selected bank.
@@ -1514,12 +1466,6 @@ void QRvtHToolWindow::workerObject_updateStatus(const QString &text, int progres
 
 	// TODO: "Error" state.
 	if (progress_value >= 0 && progress_max >= 0) {
-		if (!d->updateStatus_didInitialUpdate) {
-			// Update the RVT-H model.
-			d->model->forceBankUpdate(d->updateStatus_bank);
-			d->updateStatus_didInitialUpdate = true;
-		}
-
 		if (d->progressBar->maximum() != progress_max) {
 			d->progressBar->setMaximum(progress_max);
 		}
@@ -1584,26 +1530,10 @@ void QRvtHToolWindow::workerObject_finished(const QString &text, int err)
 		d->taskbarButtonManager->clearProgressBar();
 	}
 
-	// Make sure the thread exits.
-	// NOTE: Connecting WorkerObject::finished() to QThread::quit()
-	// might not work if the slots get run in the wrong order.
-	// NOTE 2: QThread::wait() doesn't return if the thread has
-	// finished before it's called, even though the documentation
-	// says it does...
-	d->workerThread->quit();
-	do {
-		d->workerThread->wait(250);
-	} while (d->workerThread->isRunning());
-	d->workerThread->deleteLater();
-	d->workerThread = nullptr;
-
-	// Delete the worker object. It'll be created again for the next process.
-	// NOTE: Need to use deleteLater() to prevent race conditions.
-	d->workerObject->deleteLater();
-	d->workerObject = nullptr;
-
-	// Update BankEntryView.
-	// TODO: Only if importing?
+	// An interrupted import can also change the destination and its neighbor.
+	const unsigned int bank = d->workerObject->bank();
+	d->stopWorker();
+	d->model->forceBankUpdate(bank);
 	const RvtH_BankEntry *const entry = d->selectedBankEntry();
 	d->ui.bevBankEntryView->setBankEntry(entry);
 
@@ -1618,11 +1548,7 @@ void QRvtHToolWindow::workerObject_finished(const QString &text, int err)
 void QRvtHToolWindow::btnCancel_clicked(void)
 {
 	Q_D(QRvtHToolWindow);
-	// TODO: Make sure there's no race conditions.
 	if (d->workerObject) {
-		// TODO: Delete the destination .gcm if necessary?
-		// TODO: If importing, restore the old bank entry?
-		// (may need librvth changes)
 		d->workerObject->cancel();
 	}
 }

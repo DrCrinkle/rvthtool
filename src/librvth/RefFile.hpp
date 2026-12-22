@@ -44,6 +44,9 @@ public:
 	 * @return RefFile*, or NULL if an error occurred.
 	 */
 	RefFile(const TCHAR *filename, bool create = false);
+	// Adopt the already-opened stream of an exclusively reserved output.
+	RefFile(const TCHAR *filename, FILE *stream)
+		: m_file(stream), m_filename(filename), m_lastError(stream ? 0 : EBADF), m_isWritable(stream != nullptr) {}
 	~RefFile();
 
 private:
@@ -123,7 +126,10 @@ public:
 		return ::ftello(m_file);
 	}
 
+	// Return zero or a negative errno, including buffered write failures.
 	int flush(void);
+	int close(void);
+	int checkIdentity(const TCHAR *path) const;
 
 	inline void rewind(void)
 	{

@@ -148,7 +148,9 @@ void BankEntryViewPrivate::updateWidgetDisplay(void)
 			s_type = BankEntryView::tr("GameCube");
 			break;
 		case RVTH_BankType_Wii_SL:
-			s_type = BankEntryView::tr("Wii (Single-Layer)");
+			s_type = bankEntry->extent_unknown
+				? BankEntryView::tr("Wii (unknown layer count)")
+				: BankEntryView::tr("Wii (Single-Layer)");
 			break;
 		case RVTH_BankType_Wii_DL:
 			s_type = BankEntryView::tr("Wii (Dual-Layer)");
@@ -162,7 +164,9 @@ void BankEntryViewPrivate::updateWidgetDisplay(void)
 	ui.lblTypeTitle->show();
 
 	// Size
-	ui.lblSize->setText(formatSize(LBA_TO_BYTES(bankEntry->lba_len)));
+	ui.lblSize->setText(bankEntry->extent_unknown
+		? BankEntryView::tr("Unknown")
+		: formatSize(LBA_TO_BYTES(bankEntry->lba_len)));
 	ui.lblSize->show();
 	ui.lblSizeTitle->show();
 

@@ -132,8 +132,16 @@ int RvtH::verifyWiiPartitions(unsigned int bank,
 		}
 	}
 
+	if (bank >= bankCount()) {
+		errno = ERANGE;
+		return -ERANGE;
+	}
+
 	// Make sure this is a Wii disc.
 	RvtH_BankEntry *const entry = &d_ptr->entries[bank];
+	if (entry->extent_unknown) {
+		return RVTH_ERROR_BANK_UNKNOWN;
+	}
 	switch (entry->type) {
 		case RVTH_BankType_Wii_SL:
 		case RVTH_BankType_Wii_DL:
@@ -169,10 +177,12 @@ int RvtH::verifyWiiPartitions(unsigned int bank,
 
 	// Make sure the partition table is loaded.
 	ret = rvth_ptbl_load(entry);
-	if (ret != 0 || entry->pt_count == 0 || !entry->ptbl) {
-		// Unable to load the partition table.
-		errno = -ret;
+	if (ret != 0) {
 		return ret;
+	}
+	if (entry->pt_count == 0 || !entry->ptbl) {
+		// Loading an empty table succeeds, but there is nothing to verify.
+		return RVTH_ERROR_PARTITION_TABLE_CORRUPTED;
 	}
 
 	// Callback state.
@@ -425,7 +435,7 @@ int RvtH::verifyWiiPartitions(unsigned int bank,
 					errno = EIO;
 					return -EIO;
 				}
-				const uint32_t lba_remain = pte->lba_len - lba;
+				const uint32_t lba_remain = (pte->lba_start + pte->lba_len) - lba;
 				lba_size = reader->read(gdata_enc.get(), lba, lba_remain);
 				if (lba_size != lba_remain) {
 					// Read error.

@@ -13,6 +13,9 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QSettings>
 #include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
+#include <QtCore/QTemporaryDir>
 #include <QtCore/QString>
 #include <QtCore/QVariant>
 #include <QtCore/QPointer>
@@ -28,6 +31,7 @@
 
 // C includes (C++ namespace)
 #include <cassert>
+#include <cstdio>
 
 // C++ STL classes
 #include <map>
@@ -81,6 +85,13 @@ public:
 
 	// Configuration path
 	static QString ConfigPath;
+	static QString defaultFilename()
+	{
+		return ConfigPath + QLatin1String(ConfigDefaults::DefaultConfigFilename);
+	}
+
+	// Never autosave defaults over a file we could not load.
+	int defaultLoadError = 0;
 
 	// Current settings
 	// TODO: Use const char* for the key instead of QString?
@@ -281,9 +292,12 @@ ConfigStore::ConfigStore(QObject *parent)
 	: QObject(parent)
 	, d_ptr(new ConfigStorePrivate(this))
 {
-	// Initialize defaults and load user settings.
+	// A missing default file is normal on first launch, not on explicit reload.
 	reset();
-	load();
+	const QFileInfo file(ConfigStorePrivate::defaultFilename());
+	if (file.exists() || file.isSymLink() || !file.dir().isReadable()) {
+		load();
+	}
 }
 
 ConfigStore::~ConfigStore()
@@ -470,12 +484,23 @@ QString ConfigStore::ConfigPath(void)
 int ConfigStore::load(const QString &filename)
 {
 	Q_D(ConfigStore);
-	QSettings qSettings(filename, QSettings::IniFormat);
-
-	// NOTE: Only known settings will be loaded.
-	d->settingsMap.clear();
-	// TODO: Add function to get sizeof(DefaultSettings) from ConfigDefaults.
-	//d->settingsMap.reserve(32);
+	const QFileInfo file(filename);
+	if (!file.isFile() || !file.isReadable()) {
+		return QSettings::AccessError;
+	}
+	// QSettings shares parsed values by path, but not FormatError: reopening
+	// the same malformed file can look successful. Parse fresh bytes on every
+	// attempt, including retries, in an owner-only temporary directory.
+	QTemporaryDir snapshot;
+	if (!snapshot.isValid()) {
+		return QSettings::AccessError;
+	}
+	const QString path = snapshot.path() + QStringLiteral("/settings.ini");
+	if (!QFile::copy(filename, path)) {
+		return QSettings::AccessError;
+	}
+	QSettings qSettings(path, QSettings::IniFormat);
+	map<QString, QVariant> loaded;
 
 	// Load known settings from the configuration file.
 	const ConfigDefaults *const configDefaults = ConfigDefaults::Instance();
@@ -497,11 +522,14 @@ int ConfigStore::load(const QString &filename)
 			value = QVariant(QLatin1String(def->value));
 		}
 
-		d->settingsMap.emplace(std::move(key), std::move(value));
+		loaded.emplace(std::move(key), std::move(value));
 	}
 
-	// Finished loading settings.
-	// NOTE: Caller must call emitAll() for settings to take effect.
+	// QSettings can report format errors while reading values lazily.
+	if (qSettings.status() != QSettings::NoError) {
+		return qSettings.status();
+	}
+	d->settingsMap.swap(loaded);
 	return 0;
 }
 
@@ -512,9 +540,13 @@ int ConfigStore::load(const QString &filename)
  */
 int ConfigStore::load(void)
 {
-	const QString cfgFilename = ConfigStorePrivate::ConfigPath +
-		QLatin1String(ConfigDefaults::DefaultConfigFilename);
-	return load(cfgFilename);
+	Q_D(ConfigStore);
+	d->defaultLoadError = load(ConfigStorePrivate::defaultFilename());
+	if (d->defaultLoadError) {
+		fprintf(stderr, "ConfigStore: could not load settings (status %d); automatic saves suspended.\n",
+			d->defaultLoadError);
+	}
+	return d->defaultLoadError;
 }
 
 /**
@@ -578,7 +610,9 @@ int ConfigStore::save(const QString &filename) const
 		qSettings.setValue(key, value);
 	}
 
-	return 0;
+	// Force pending writes now, while we can still report a failure.
+	qSettings.sync();
+	return qSettings.status();
 }
 
 /**
@@ -588,9 +622,15 @@ int ConfigStore::save(const QString &filename) const
  */
 int ConfigStore::save(void) const
 {
-	const QString cfgFilename = ConfigStorePrivate::ConfigPath +
-		QLatin1String(ConfigDefaults::DefaultConfigFilename);
-	return save(cfgFilename);
+	Q_D(const ConfigStore);
+	if (d->defaultLoadError) {
+		return d->defaultLoadError;
+	}
+	const int err = save(ConfigStorePrivate::defaultFilename());
+	if (err) {
+		fprintf(stderr, "ConfigStore: could not save settings (status %d).\n", err);
+	}
+	return err;
 }
 
 /**

@@ -7,6 +7,7 @@
  ***************************************************************************/
 
 #include "CisoReader.hpp"
+#include "MappedRead.hpp"
 #include "byteswap.h"
 
 // For LBA_TO_BYTES()
@@ -24,8 +25,9 @@
 #include <array>
 using std::array;
 
-// CISO magic
 static const array<char, 4> CISO_MAGIC = {{'C','I','S','O'}};
+static constexpr uint16_t CISO_HOLE = UINT16_MAX;
+static_assert(CisoReader::CISO_MAP_SIZE <= CISO_HOLE, "CISO hole must not alias a block");
 
 typedef struct _CisoHeader {
 	char magic[4];				// "CISO"
@@ -129,12 +131,16 @@ CisoReader::CisoReader(const RefFilePtr &file, uint32_t lba_start, uint32_t lba_
 		// the partial LBA will be ignored.
 		lba_len = static_cast<uint32_t>(offset / LBA_SIZE);
 	}
+	if (lba_start > UINT32_MAX - BYTES_TO_LBA(sizeof(*cisoHeader))) {
+		err = EIO;
+		goto fail;
+	}
 	m_lba_start = lba_start + BYTES_TO_LBA(sizeof(*cisoHeader));
 	m_lba_len = 0;	// will be set after reading the CISO header
 	m_real_lba_len = lba_len;
 
 	// Read the CISO header.
-	ret = m_file->seeko(lba_start * LBA_SIZE, SEEK_SET);
+	ret = m_file->seeko(LBA_TO_BYTES(lba_start), SEEK_SET);
 	if (ret != 0) {
 		// Seek error.
 		err = errno;
@@ -162,7 +168,7 @@ CisoReader::CisoReader(const RefFilePtr &file, uint32_t lba_start, uint32_t lba_
 	m_block_size_lba = BYTES_TO_LBA(le32_to_cpu(cisoHeader->block_size));
 
 	// Clear the CISO block map initially.
-	m_blockMap.fill(0xFF);
+	m_blockMap.fill(CISO_HOLE);
 
 	// Parse the CISO block map.
 	for (unsigned int i = 0; i < static_cast<unsigned int>(m_blockMap.size()); i++) {
@@ -206,60 +212,6 @@ fail:
  */
 uint32_t CisoReader::read(void *ptr, uint32_t lba_start, uint32_t lba_len)
 {
-	// Return value.
-	uint32_t lbas_read = 0;
-
-	// LBA bounds checking.
-	// TODO: Check for overflow?
-	assert(lba_start + m_lba_start + lba_len <=
-	       m_lba_start + m_lba_len);
-	if (lba_start + m_lba_start + lba_len >
-	    m_lba_start + m_lba_len)
-	{
-		// Out of range.
-		errno = EIO;
-		return 0;
-	}
-
-	// TODO: Optimize reading multiple LBAs at once.
-	// For now, we're looking up a single LBA at a time.
-	uint8_t *ptr8 = static_cast<uint8_t*>(ptr);
-	uint32_t lba_end = lba_start + lba_len;
-	for (uint32_t lba = lba_start; lba < lba_end; lba++, ptr8 += LBA_SIZE) {
-		unsigned int physBlockIdx = m_blockMap[lba / m_block_size_lba];
-		if (physBlockIdx == 0xFFFF) {
-			// Empty block.
-			memset(ptr8, 0, LBA_SIZE);
-		} else {
-			// Determine the offset.
-			const unsigned int blockStart = physBlockIdx * m_block_size_lba;
-			const unsigned int offset = lba % m_block_size_lba;
-
-			int ret = m_file->seeko(LBA_TO_BYTES(blockStart + offset + m_lba_start), SEEK_SET);
-			if (ret != 0) {
-				// Seek error.
-				if (errno == 0) {
-					errno = EIO;
-				}
-				return 0;
-			}
-			size_t size = m_file->read(ptr8, LBA_SIZE, 1);
-			if (size != 1) {
-				// Read error.
-				if (errno == 0) {
-					errno = EIO;
-				}
-				return 0;
-			}
-		}
-
-		// NOTE: Empty blocks are zero-filled above, so they have been
-		// "read" as far as the caller is concerned and must be counted.
-		// Otherwise, callers that check for a short read, e.g.
-		// verify.cpp and bank_init.cpp, would incorrectly treat a
-		// sparse image as an I/O error.
-		lbas_read++;
-	}
-
-	return lbas_read;
+	return readMapped<CISO_HOLE>(*this, m_file.get(), m_block_size_lba,
+		[this](uint32_t block) { return m_blockMap[block]; }, ptr, lba_start, lba_len);
 }

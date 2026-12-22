@@ -329,11 +329,12 @@ int RvtH::copyToGcm_doCrypt(RvtH *rvth_dest, unsigned int bank_src,
 	}
 
 	// Copy the disc header.
-	// TODO: Error handling.
-	entry_src->reader->read(buf_dec, 0, 1);
+	ret = entry_src->reader->readExact(buf_dec, 0, 1);
+	if (ret != 0) goto end;
 	buf_dec[0x60] = 0;	// Hashes are enabled
 	buf_dec[0x61] = 0;	// Disc is encrypted
-	entry_dest->reader->write(buf_dec, 0, 1);
+	ret = entry_dest->reader->writeExact(buf_dec, 0, 1);
+	if (ret != 0) goto end;
 
 	// Create a volume group and partition table with a single entry.
 	// TODO: Error handling.
@@ -347,22 +348,21 @@ int RvtH::copyToGcm_doCrypt(RvtH *rvth_dest, unsigned int bank_src,
 		pt->addr = cpu_to_be32((uint32_t)(LBA_TO_BYTES(game_pte->lba_start) >> 2));
 		pt->type = cpu_to_be32(0);
 
-		entry_dest->reader->write(buf_dec, BYTES_TO_LBA(RVL_VolumeGroupTable_ADDRESS), 1);
+		ret = entry_dest->reader->writeExact(buf_dec, BYTES_TO_LBA(RVL_VolumeGroupTable_ADDRESS), 1);
+		if (ret != 0) goto end;
 	}
 
 	// Copy the region information.
-	entry_src->reader->read(buf_dec, BYTES_TO_LBA(RVL_RegionSetting_ADDRESS), 1);
-	entry_dest->reader->write(buf_dec, BYTES_TO_LBA(RVL_RegionSetting_ADDRESS), 1);
-
-	// Copy the region information.
-	// TODO: Error handling.
-	entry_src->reader->read(buf_dec, BYTES_TO_LBA(RVL_RegionSetting_ADDRESS), 1);
-	entry_dest->reader->write(buf_dec, BYTES_TO_LBA(RVL_RegionSetting_ADDRESS), 1);
+	ret = entry_src->reader->readExact(buf_dec, BYTES_TO_LBA(RVL_RegionSetting_ADDRESS), 1);
+	if (ret != 0) goto end;
+	ret = entry_dest->reader->writeExact(buf_dec, BYTES_TO_LBA(RVL_RegionSetting_ADDRESS), 1);
+	if (ret != 0) goto end;
 
 	// Read the partition header.
 	// This will be rewritten later, since we need to update the
 	// content SHA-1 in the TMD.
-	entry_src->reader->read(&pthdr, game_pte->lba_start, BYTES_TO_LBA(sizeof(pthdr)));
+	ret = entry_src->reader->readExact(&pthdr, game_pte->lba_start, BYTES_TO_LBA(sizeof(pthdr)));
+	if (ret != 0) goto end;
 
 	// Data offset should be 0x8000 for unencrypted partitions.
 	data_offset = be32_to_cpu(pthdr.data_offset) << 2;
@@ -422,13 +422,15 @@ int RvtH::copyToGcm_doCrypt(RvtH *rvth_dest, unsigned int bank_src,
 		// TODO: Error handling.
 
 		// Read 64 decrypted sectors.
-		entry_src->reader->read(buf_dec, data_lba_src + lba_count_dec, LBA_COUNT_DEC);
+		ret = entry_src->reader->readExact(buf_dec, data_lba_src + lba_count_dec, LBA_COUNT_DEC);
+		if (ret != 0) goto end;
 
 		// Encrypt the sectors. (64*31k -> 64*32k)
 		rvth_encrypt_group(aesw, buf_dec, GROUP_SIZE_DEC, buf_enc, GROUP_SIZE_ENC, pH3, SHA1_DIGEST_SIZE);
 
 		// Write 64 encrypted sectors.
-		entry_dest->reader->write(buf_enc, data_lba_dest + lba_count_enc, LBA_COUNT_ENC);
+		ret = entry_dest->reader->writeExact(buf_enc, data_lba_dest + lba_count_enc, LBA_COUNT_ENC);
+		if (ret != 0) goto end;
 	}
 
 	// If we have leftover, write a padded group.
@@ -448,14 +450,16 @@ int RvtH::copyToGcm_doCrypt(RvtH *rvth_dest, unsigned int bank_src,
 		}
 
 		// Read and pad the sectors.
-		entry_src->reader->read(buf_dec, data_lba_src + lba_count_dec, lba_left);
-		memset(&buf_dec[LBA_TO_BYTES(LBA_COUNT_DEC - lba_left)], 0, LBA_TO_BYTES(lba_left));
+		ret = entry_src->reader->readExact(buf_dec, data_lba_src + lba_count_dec, lba_left);
+		if (ret != 0) goto end;
+		memset(&buf_dec[LBA_TO_BYTES(lba_left)], 0, LBA_TO_BYTES(LBA_COUNT_DEC - lba_left));
 
 		// Encrypt the sectors. (64*31k -> 64*32k)
 		rvth_encrypt_group(aesw, buf_dec, GROUP_SIZE_DEC, buf_enc, GROUP_SIZE_ENC, pH3, SHA1_DIGEST_SIZE);
 
 		// Write 64 encrypted sectors.
-		entry_dest->reader->write(buf_enc, data_lba_dest + lba_count_enc, LBA_COUNT_ENC);
+		ret = entry_dest->reader->writeExact(buf_enc, data_lba_dest + lba_count_enc, LBA_COUNT_ENC);
+		if (ret != 0) goto end;
 	}
 
 	/** Update the partition header. **/
@@ -483,11 +487,13 @@ int RvtH::copyToGcm_doCrypt(RvtH *rvth_dest, unsigned int bank_src,
 
 	// Write the partition header and H3 table.
 	// TODO: Specific callback notice?
-	entry_dest->reader->write(&pthdr,
+	ret = entry_dest->reader->writeExact(&pthdr,
 		game_pte->lba_start, BYTES_TO_LBA(sizeof(pthdr)));
-	entry_dest->reader->write(H3_tbl,
+	if (ret != 0) goto end;
+	ret = entry_dest->reader->writeExact(H3_tbl,
 		game_pte->lba_start + BYTES_TO_LBA(sizeof(pthdr)),
 		BYTES_TO_LBA(sizeof(*H3_tbl)));
+	if (ret != 0) goto end;
 
 	if (callback) {
 		bool bRet;
@@ -502,7 +508,7 @@ int RvtH::copyToGcm_doCrypt(RvtH *rvth_dest, unsigned int bank_src,
 	}
 
 	// Finished extracting the disc image.
-	entry_dest->reader->flush();
+	ret = entry_dest->reader->flush();
 
 end:
 	free(buf_dec);

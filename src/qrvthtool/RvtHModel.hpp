@@ -9,6 +9,7 @@
 #pragma once
 
 class RvtH;
+typedef struct _RvtH_BankEntry RvtH_BankEntry;
 
 // Qt includes.
 #include <QtCore/QAbstractListModel>
@@ -71,6 +72,9 @@ public:
 	 * @param rvth RVT-H Reader disk image
 	 */
 	void setRvtH(RvtH *rvth);
+
+	// GUI-thread snapshot shared by the list and detail view. Valid until setRvtH().
+	const RvtH_BankEntry *bankEntry(unsigned int bank) const;
 
 	/**
 	 * Load an icon.

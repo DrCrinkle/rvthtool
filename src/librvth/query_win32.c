@@ -415,6 +415,7 @@ RvtH_QueryEntry *rvth_query_devices(int *pErr)
 		} else {
 			// Add an entry to the current list.
 			list_tail->next = entry;
+			list_tail = entry;
 		}
 	}
 

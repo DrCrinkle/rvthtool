@@ -21,4 +21,13 @@
 /* Define to 1 if we're using pthreads for threading. */
 #cmakedefine HAVE_PTHREADS 1
 
+/* Define to 1 if Zstandard is available. */
+#cmakedefine HAVE_ZSTD 1
+
+/* Define to 1 if bzip2 is available. */
+#cmakedefine HAVE_BZIP2 1
+
+/* Define to 1 if liblzma is available. */
+#cmakedefine HAVE_LZMA 1
+
 #endif /* __RVTHTOOL_LIBRVTH_CONFIG_H__ */

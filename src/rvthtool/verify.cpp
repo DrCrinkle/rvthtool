@@ -133,7 +133,7 @@ int verify(const TCHAR *rvth_filename, const TCHAR *s_bank)
 		fputs(rvth_error(ret), stderr);
 		_fputtc(_T('\n'), stderr);
 		delete rvth;
-		return ret;
+		return EXIT_FAILURE;
 	}
 
 	unsigned int bank;

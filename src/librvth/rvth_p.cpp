@@ -130,9 +130,6 @@ bool RvtHPrivate::findNextSparseRun(const uint8_t *buf, unsigned int buf_size,
 int RvtHPrivate::openGcm(const RefFilePtr &f_img)
 {
 	RvtH_BankEntry *entry;
-	int ret = 0;	// errno or RvtH_Errors
-	int err = 0;	// errno setting
-
 	Reader *reader = nullptr;
 	off64_t len;
 	uint8_t type;
@@ -143,49 +140,26 @@ int RvtHPrivate::openGcm(const RefFilePtr &f_img)
 		uint8_t sbuf[LBA_SIZE];
 	} discHeader;
 
-	// Get the file length.
-	// FIXME: This is obtained in rvth_open().
-	// Pass it as a parameter?
-	ret = f_img->seeko(0, SEEK_END);
-	if (ret != 0) {
-		// Seek error.
-		err = errno;
-		if (err == 0) {
-			err = EIO;
-		}
-		ret = -err;
+	// Get the file length and rewind for reader detection.
+	errno = 0;
+	if (f_img->seeko(0, SEEK_END) != 0) {
 		goto fail;
 	}
 	len = f_img->tello();
-
-	// Rewind back to the beginning of the file.
-	ret = f_img->seeko(0, SEEK_SET);
-	if (ret != 0) {
-		// Seek error.
-		err = errno;
-		if (err == 0) {
-			err = EIO;
-		}
-		ret = -err;
+	if (len < 0 || f_img->seeko(0, SEEK_SET) != 0) {
 		goto fail;
 	}
 
-	// Initialize the disc image reader.
-	// We need to do this before anything else in order to
-	// handle CISO and WBFS images.
+	// A format-specific reader may fail initialization after allocation.
+	errno = 0;
 	reader = Reader::open(f_img, 0, BYTES_TO_LBA(len));
-	if (!reader) {
-		// Unable to open the reader.
+	if (!reader || !reader->isOpen()) {
 		goto fail;
 	}
 
-	// Read the GCN disc header.
-	// NOTE: Since this is a standalone disc image, we'll just
-	// read the header directly.
-	ret = reader->read(discHeader.sbuf, 0, 1);
-	if (ret < 0) {
-		// Error...
-		err = -ret;
+	// Reader::read() returns a sector count, not a negative error code.
+	errno = 0;
+	if (reader->lba_len() == 0 || reader->read(discHeader.sbuf, 0, 1) != 1) {
 		goto fail;
 	}
 
@@ -243,13 +217,12 @@ int RvtHPrivate::openGcm(const RefFilePtr &f_img)
 	return RVTH_ERROR_SUCCESS;
 
 fail:
-	// Failed to open the disc image.
+	// Preserve the first error across cleanup, including EOF without errno.
+	const int err = errno ? errno : EIO;
 	delete reader;
 	file.reset();
-	if (err != 0) {
-		errno = err;
-	}
-	return ret;
+	errno = err;
+	return -err;
 }
 
 /**

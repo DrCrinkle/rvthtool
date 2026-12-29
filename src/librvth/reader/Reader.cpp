@@ -168,7 +168,23 @@ uint32_t Reader::write(const void *ptr, uint32_t lba_start, uint32_t lba_len)
 /**
  * Flush the file buffers.
  */
-void Reader::flush(void)
+int Reader::flush(void)
 {
-	m_file->flush();
+	return m_file ? m_file->flush() : -EBADF;
+}
+
+int Reader::readExact(void *ptr, uint32_t start, uint32_t count)
+{
+	if (!isOpen()) return -EBADF;
+	errno = 0;
+	if (read(ptr, start, count) == count) return 0;
+	return errno ? -errno : -EIO;
+}
+
+int Reader::writeExact(const void *ptr, uint32_t start, uint32_t count)
+{
+	if (!isOpen()) return -EBADF;
+	errno = 0;
+	if (write(ptr, start, count) == count) return 0;
+	return errno ? -errno : -EIO;
 }

@@ -12,6 +12,7 @@
 #include <QtWidgets/QLabel>
 #include "libwiicrypto/byteswap.h"
 
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QEventLoop>
 #include <QtCore/QFile>
 #include <QtCore/QTemporaryDir>
@@ -35,12 +36,22 @@ void runJob(QThread &thread, RvtH &image, const QString &filename, WorkerObject:
 	bool destroyed = false;
 	int completions = 0;
 	int updates = 0;
+	int last = -1;
+	QElapsedTimer duration;
 	QObject::connect(worker, &WorkerObject::destroyed, [&]() {
 		destroyed = (QThread::currentThread() == &thread);
 	});
 	// Stop at a real progress checkpoint until the GUI thread responds.
 	QObject::connect(worker, &WorkerObject::updateStatus, &loop,
 		[&](const QString &, int value, int maximum) {
+			if (updates == 0) {
+				EXPECT_EQ(0, value);
+			} else {
+				EXPECT_GT(value, last);
+				// Never skip more than 5% plus a single 1 MiB copy chunk.
+				EXPECT_LE(value - last, maximum / 20 + 1048576 / LBA_SIZE);
+			}
+			last = value;
 			++updates;
 			if (cancel == Cancel::DuringCopy && value > 0 && value < maximum) {
 				worker->cancel();
@@ -56,6 +67,7 @@ void runJob(QThread &thread, RvtH &image, const QString &filename, WorkerObject:
 	if (cancel == Cancel::BeforeStart) {
 		worker->cancel();
 	}
+	duration.start();
 	worker->start(&thread, operation);
 	loop.exec();
 	thread.wait();
@@ -63,9 +75,15 @@ void runJob(QThread &thread, RvtH &image, const QString &filename, WorkerObject:
 	EXPECT_EQ(1, completions);
 	EXPECT_EQ(cancel == Cancel::BeforeStart, updates == 0);
 	EXPECT_EQ(cancel == Cancel::DuringCopy, cancelled);
+	if (cancel == Cancel::Never) {
+		EXPECT_EQ(image.bankEntry(0)->lba_len, static_cast<unsigned int>(last));
+		// Limit redundant notifications, not the speed of the test machine.
+		// Start + 20 milestones, plus a possible heartbeat every 100 ms.
+		EXPECT_LE(updates, 21 + duration.elapsed() / 100);
+	}
 }
 
-TEST(WorkerObjectTest, CancellationAndFreshRetry)
+void exerciseExtraction(int sizeMiB)
 {
 	QTemporaryDir dir;
 	ASSERT_TRUE(dir.isValid());
@@ -74,7 +92,7 @@ TEST(WorkerObjectTest, CancellationAndFreshRetry)
 	GCN_DiscHeader header = {};
 	header.magic_gcn = cpu_to_be32(GCN_MAGIC);
 	ASSERT_EQ(sizeof(header), source.write(reinterpret_cast<const char*>(&header), sizeof(header)));
-	ASSERT_TRUE(source.resize(2 * 1024 * 1024));
+	ASSERT_TRUE(source.resize(sizeMiB * 1024 * 1024));
 	source.close();
 #ifdef _WIN32
 	RvtH image(reinterpret_cast<const wchar_t*>(source.fileName().utf16()));
@@ -89,10 +107,26 @@ TEST(WorkerObjectTest, CancellationAndFreshRetry)
 	runJob(thread, image, output.fileName(), Operation::Extract, Cancel::BeforeStart);
 	EXPECT_FALSE(output.exists());
 	runJob(thread, image, output.fileName(), Operation::Extract, Cancel::DuringCopy);
+	EXPECT_FALSE(output.exists());
 	runJob(thread, image, output.fileName(), Operation::Extract, Cancel::Never);
 	ASSERT_TRUE(output.open(QIODevice::ReadOnly));
 	ASSERT_TRUE(source.open(QIODevice::ReadOnly));
-	EXPECT_TRUE(output.readAll() == source.readAll());
+	ASSERT_EQ(source.size(), output.size());
+	for (int i = 0; i < sizeMiB; i++) {
+		const QByteArray expected = source.read(1024 * 1024);
+		ASSERT_EQ(1024 * 1024, expected.size());
+		ASSERT_TRUE(output.read(expected.size()) == expected);
+	}
+}
+
+TEST(WorkerObjectTest, CancellationAndFreshRetry)
+{
+	exerciseExtraction(2);
+}
+
+TEST(WorkerObjectTest, CoalesceBurstWithoutLosingIntermediateOrTerminalProgress)
+{
+	exerciseExtraction(64);
 }
 
 TEST(WorkerObjectTest, UncertainDeletedBankHasNoAssumedSizeOrLayerCount)

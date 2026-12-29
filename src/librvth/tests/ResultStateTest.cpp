@@ -83,6 +83,30 @@ TEST_F(ResultStateTest, MissingMappedHeaderFailsAfterReaderInitialization)
 	expectClosed();
 }
 
+TEST_F(ResultStateTest, DeleteCommandsRequireBothOperandsAfterOptions)
+{
+	ASSERT_NO_FATAL_FAILURE(writeImage(std::vector<uint8_t>(LBA_SIZE)));
+	for (const char *cmd : {"delete", "undelete"}) {
+		EXPECT_EXIT(execl(RVTHTOOL_EXE, "rvthtool", "-N", cmd, path, (char*)nullptr),
+			::testing::ExitedWithCode(EXIT_FAILURE), "missing parameters");
+	}
+}
+
+TEST_F(ResultStateTest, InvalidBankDoesNotDispatch)
+{
+	ASSERT_NO_FATAL_FAILURE(writeImage(std::vector<uint8_t>(LBA_SIZE)));
+	for (const char *cmd : {"delete", "undelete", "verify", "import", "extract"}) {
+		// Extract/import require a second filename. The image itself is disposable.
+		const char *extra = (strcmp(cmd, "import") == 0 || strcmp(cmd, "extract") == 0) ? path : nullptr;
+		EXPECT_EXIT(execl(RVTHTOOL_EXE, "rvthtool", cmd, path, "2", extra, (char*)nullptr),
+			::testing::ExitedWithCode(EXIT_FAILURE), "Invalid bank number");
+	}
+	for (const char *bank : {"0", "", "1x", "4294967297", "-18446744073709551615"}) {
+		EXPECT_EXIT(execl(RVTHTOOL_EXE, "rvthtool", "--", "verify", path, bank, (char*)nullptr),
+			::testing::ExitedWithCode(EXIT_FAILURE), "Invalid bank number");
+	}
+}
+
 } // namespace
 
 int main(int argc, char *argv[])

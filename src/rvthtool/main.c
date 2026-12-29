@@ -297,14 +297,14 @@ int RVTH_CDECL _tmain(int argc, TCHAR *argv[])
 		ret = import(argv[optind+1], argv[optind+2], argv[optind+3], ios_force);
 	} else if (!_tcscmp(argv[optind], _T("delete"))) {
 		// Delete a bank.
-		if (argc < 3) {
+		if (argc < optind+3) {
 			print_error(argv[0], _T("missing parameters for 'delete'"));
 			return EXIT_FAILURE;
 		}
 		ret = delete_bank(argv[optind+1], argv[optind+2]);
 	} else if (!_tcscmp(argv[optind], _T("undelete"))) {
 		// Undelete a bank.
-		if (argc < 3) {
+		if (argc < optind+3) {
 			print_error(argv[0], _T("missing parameters for 'undelete'"));
 			return EXIT_FAILURE;
 		}

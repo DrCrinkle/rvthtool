@@ -39,3 +39,11 @@ ENDIF(HAVE_LZMA)
 DO_SPLIT_DEBUG(WiaDecompressTest)
 SET_WINDOWS_SUBSYSTEM(WiaDecompressTest CONSOLE)
 ADD_TEST(NAME WiaDecompressTest COMMAND WiaDecompressTest)
+
+# WIA/RVZ junk data (Lagged Fibonacci) regenerator test.
+ADD_EXECUTABLE(WiaJunkTest WiaJunkTest.cpp)
+TARGET_LINK_LIBRARIES(WiaJunkTest rvth)
+TARGET_LINK_LIBRARIES(WiaJunkTest gtest)
+DO_SPLIT_DEBUG(WiaJunkTest)
+SET_WINDOWS_SUBSYSTEM(WiaJunkTest CONSOLE)
+ADD_TEST(NAME WiaJunkTest COMMAND WiaJunkTest)

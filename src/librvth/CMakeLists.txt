@@ -66,6 +66,7 @@ SET(librvth_SRCS
 	reader/CisoReader.cpp
 	reader/WbfsReader.cpp
 	reader/WiaDecompressor.cpp
+	reader/WiaJunk.cpp
 	)
 # Headers.
 SET(librvth_H
@@ -89,6 +90,7 @@ SET(librvth_H
 	reader/WbfsReader.hpp
 	reader/wia_structs.h
 	reader/WiaDecompressor.hpp
+	reader/WiaJunk.hpp
 	)
 
 IF(WIN32)

@@ -559,9 +559,8 @@ WiaReader::WiaReader(const RefFilePtr &file, uint32_t lba_start, uint32_t lba_le
 	// Step 9.
 	m_type = RVTH_ImageType_GCM;
 
-	// Step 10: Allocate the caches.
-	m_chunkCache.resize(m_chunkSize);
-	// m_chunkCacheIdx is already ~0U from the initializer list.
+	// Step 10: Raw-only readers allocate chunk buffers on first use.
+	// Explicit zero groups need neither a cache nor a decompression buffer.
 
 	// Partition data is stored decrypted and hash-stripped, so a container
 	// chunk of m_chunkSize raw bytes holds only 0x7C00 of every 0x8000.
@@ -573,17 +572,13 @@ WiaReader::WiaReader(const RefFilePtr &file, uint32_t lba_start, uint32_t lba_le
 		static_cast<uint32_t>(m_chunkSizeDec / WiaPartitionRebuilder::GROUP_STRIPPED_SIZE));
 
 	if (!m_partitions.empty()) {
+		m_chunkCache.resize(m_chunkSize);
 		m_groupStripped.resize(WiaPartitionRebuilder::GROUP_STRIPPED_SIZE);
 		m_groupCache.resize(WiaPartitionRebuilder::GROUP_RAW_SIZE);
-		// m_groupCacheKey is already ~0ULL from the initializer list.
+		// Reserve room for the payload plus the largest exception-list region.
+		m_decompBuf.resize(m_chunkSize +
+			WiaPartitionRebuilder::MAX_SIZE_PER_EXCEPTION_LIST * m_excListsPerChunk);
 	}
-	// Big enough for any chunk's plain payload, plus the worst-case
-	// exception-list region for a partition chunk whose lists are stored
-	// inside the compressed stream. Grown on demand if an RVZ pack stream
-	// turns out to be larger than the chunk it decodes to.
-	m_decompBuf.resize(m_chunkSize +
-		(m_partitions.empty() ? 0
-			: WiaPartitionRebuilder::MAX_SIZE_PER_EXCEPTION_LIST * m_excListsPerChunk));
 
 	// Reader initialized.
 	return;
@@ -765,6 +760,9 @@ int WiaReader::fetchGroup(uint32_t group_idx, uint32_t expected_size,
 		on_disk_size &= 0x7FFFFFFFU;
 	}
 
+	if (m_chunkCache.empty()) {
+		m_chunkCache.resize(m_chunkSize);
+	}
 	if (on_disk_size == 0) {
 		// The group is entirely zero bytes; don't touch the file.
 		// It carries no exception lists either: Dolphin's
@@ -782,23 +780,32 @@ int WiaReader::fetchGroup(uint32_t group_idx, uint32_t expected_size,
 		return -1;
 	}
 
+	const uint32_t packed_size = m_isRvz ? be32_to_cpu(group.rvz_packed_size) : 0;
+	// A stored raw group already has the cache layout. Read it in full even
+	// for a one-sector request, so a truncated tail still fails the fill.
+	const bool stored_raw = exception_lists == 0 && codec == WIA_CODEC_NONE &&
+		packed_size == 0 && on_disk_size == expected_size;
 	const off64_t file_off = containerOffset(
 		static_cast<uint64_t>(be32_to_cpu(group.data_offset)) << 2);
-	std::vector<uint8_t> compressed(on_disk_size);
+	std::vector<uint8_t> compressed(stored_raw ? 0 : on_disk_size);
 	{
 		int ret = m_file->seeko(file_off, SEEK_SET);
 		if (ret != 0) {
 			if (errno == 0) errno = EIO;
 			return -1;
 		}
-		size_t got = m_file->read(compressed.data(), 1, on_disk_size);
+		uint8_t *const dest = stored_raw ? m_chunkCache.data() : compressed.data();
+		size_t got = m_file->read(dest, 1, on_disk_size);
 		if (got != on_disk_size) {
 			if (errno == 0) errno = EIO;
 			return -1;
 		}
 	}
+	if (stored_raw) {
+		m_chunkCacheIdx = group_idx;
+		return 0;
+	}
 
-	const uint32_t packed_size = m_isRvz ? be32_to_cpu(group.rvz_packed_size) : 0;
 	if (packed_size > m_fileSize) {
 		errno = EIO;
 		return -1;
@@ -1096,25 +1103,15 @@ uint32_t WiaReader::read(void *ptr, uint32_t lba_start, uint32_t lba_len)
 	}
 
 	uint8_t *ptr8 = static_cast<uint8_t*>(ptr);
-	const uint32_t lba_end = lba_start + lba_len;
-	uint32_t lbas_read = 0;
-
-	for (uint32_t lba = lba_start; lba < lba_end; lba++, ptr8 += LBA_SIZE) {
-		// The first sizeof(m_discHeader) bytes of the decompressed disc
-		// image are embedded directly in WiaHeader2_t and are not covered
-		// by any raw data entry (verified against Dolphin's Read(),
-		// WIABlob.cpp:320-331). This only affects LBA 0, since
-		// sizeof(m_discHeader) (0x80) is smaller than LBA_SIZE (0x200).
-		uint32_t local_off = 0;
-		if (lba == 0) {
-			memcpy(ptr8, m_discHeader.data(), m_discHeader.size());
-			local_off = static_cast<uint32_t>(m_discHeader.size());
-		}
-		const uint32_t local_len = LBA_SIZE - local_off;
-
-		if (local_len > 0) {
-			const uint64_t off = static_cast<uint64_t>(lba) * LBA_SIZE + local_off;
-
+	const uint64_t end = (static_cast<uint64_t>(lba_start) + lba_len) * LBA_SIZE;
+	uint32_t length;
+	for (uint64_t off = static_cast<uint64_t>(lba_start) * LBA_SIZE;
+	     off < end; off += length, ptr8 += length) {
+		if (off == 0) {
+			// The embedded disc header takes precedence over the first raw group.
+			length = static_cast<uint32_t>(m_discHeader.size());
+			memcpy(ptr8, m_discHeader.data(), length);
+		} else {
 			const DataRegion *const region = findRegion(off);
 			if (!region) {
 				// Past every region the container describes.
@@ -1153,9 +1150,9 @@ uint32_t WiaReader::read(void *ptr, uint32_t lba_start, uint32_t lba_len)
 				// A whole LBA always fits inside one group: the
 				// partition's raw start is 0x8000-aligned and
 				// GROUP_RAW_SIZE is a multiple of LBA_SIZE.
-				assert(off_in_group + local_len <= WiaPartitionRebuilder::GROUP_RAW_SIZE);
-				memcpy(ptr8 + local_off, m_groupCache.data() + off_in_group, local_len);
-				lbas_read++;
+				length = LBA_SIZE - static_cast<uint32_t>(off % LBA_SIZE);
+				assert(off_in_group + length <= WiaPartitionRebuilder::GROUP_RAW_SIZE);
+				memcpy(ptr8, m_groupCache.data() + off_in_group, length);
 				continue;
 			}
 
@@ -1205,16 +1202,27 @@ uint32_t WiaReader::read(void *ptr, uint32_t lba_start, uint32_t lba_len)
 				expected_size = static_cast<uint32_t>(adj_data_end - group_base_offset);
 			}
 
-			// Raw data entries carry no hash-tree exception lists.
-			if (fetchGroup(group_idx, expected_size, group_base_offset, 0) != 0) {
+			// A range can end mid-LBA. Re-resolve the next byte rather than
+			// returning padding or skipping an adjacent range in that sector.
+			if (group_idx >= m_groups.size() || offset_in_group >= expected_size) {
+				errno = EIO;
 				return 0;
 			}
-
-			memcpy(ptr8 + local_off, m_chunkCache.data() + offset_in_group, local_len);
+			length = static_cast<uint32_t>(std::min<uint64_t>(
+				end - off, expected_size - offset_in_group));
+			const uint32_t size_mask = m_isRvz ? 0x7FFFFFFFU : 0xFFFFFFFFU;
+			if ((be32_to_cpu(m_groups[group_idx].data_size) & size_mask) == 0) {
+				// A zero group replaces the previous cache entry but needs no fill.
+				m_chunkCacheIdx = ~0U;
+				memset(ptr8, 0, length);
+			} else {
+				if (fetchGroup(group_idx, expected_size, group_base_offset, 0) != 0) {
+					return 0;
+				}
+				memcpy(ptr8, m_chunkCache.data() + offset_in_group, length);
+			}
 		}
-
-		lbas_read++;
 	}
 
-	return lbas_read;
+	return lba_len;
 }

@@ -18,6 +18,7 @@
 #include <atomic>
 
 // Qt includes.
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QFileInfo>
 #include <QtCore/QThread>
 
@@ -53,6 +54,11 @@ public:
 	// Set directly from the GUI even while the worker is blocking in librvth.
 	std::atomic_bool cancel;
 
+	// Worker-thread only. Limit presentation, not copy or cancellation checkpoints.
+	QElapsedTimer lastUpdate;
+	RvtH_Progress_Type lastType = RVTH_PROGRESS_UNKNOWN;
+	uint32_t lastLba = 0;
+
 public:
 	/**
 	 * RVT-H progress callback.
@@ -75,6 +81,19 @@ bool WorkerObjectPrivate::progress_callback(const RvtH_Progress_State *state, vo
 {
 	WorkerObjectPrivate *const d = static_cast<WorkerObjectPrivate*>(userdata);
 	WorkerObject *const q = d->q_ptr;
+
+	// Always show phase boundaries. Between them, report every 5% or 100 ms,
+	// whichever comes first, before doing any formatting or queuing GUI work.
+	if (state->type == d->lastType && state->lba_processed > d->lastLba &&
+	    state->lba_processed < state->lba_total &&
+	    (state->lba_processed - d->lastLba) * 20ULL < state->lba_total &&
+	    d->lastUpdate.isValid() && d->lastUpdate.elapsed() < 100)
+	{
+		return !d->cancel.load();
+	}
+	d->lastType = state->type;
+	d->lastLba = state->lba_processed;
+	d->lastUpdate.start();
 
 	// TODO: Don't show the bank number if the source image is a standalone disc image.
 	static constexpr uint32_t MEGABYTE = (1048576U / LBA_SIZE);

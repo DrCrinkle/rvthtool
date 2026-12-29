@@ -71,6 +71,7 @@ SET(librvth_H
 	reader/CisoReader.hpp
 	reader/libwbfs.h
 	reader/WbfsReader.hpp
+	reader/wia_structs.h
 	)
 
 IF(WIN32)

@@ -38,11 +38,8 @@ namespace {
 // entry are aligned to *this*, not to chunk_size: WIABlob.cpp's
 // ReadFromGroups() rounds data_offset down to a WII_SECTOR_SIZE boundary
 // (folding the skipped bytes into data_size) before dividing by chunk_size
-// to find group indices. Missing this rounding gives the right group index
-// but the wrong group boundaries/expected size whenever an entry's
-// data_offset isn't already chunk_size-aligned -- e.g. this corpus's first
-// raw data entry starts at byte 128 (right after the embedded disc header),
-// which is not a chunk_size-aligned offset.
+// to find group indices. For example, an entry immediately after the
+// 128-byte embedded disc header still uses byte zero as its group origin.
 constexpr uint64_t WIA_SECTOR_SIZE = 32768;
 
 /**
@@ -300,9 +297,7 @@ WiaReader::WiaReader(const RefFilePtr &file, uint32_t lba_start, uint32_t lba_le
 	// unlike the partition entry table, the raw-data and group entry tables
 	// are stored COMPRESSED with the container's codec. raw_data_entries_size
 	// / group_entries_size are the ON-DISK (compressed) byte counts, not
-	// count*sizeof(entry) -- an earlier reading of the plan assumed the
-	// latter, which a real file disproves (this corpus file has 5 raw data
-	// entries, sizeof(WiaRawDataEntry_t)==24, but raw_data_entries_size==68).
+	// count*sizeof(entry), which is the size after decompression.
 	// Dolphin decompresses both tables with the main container codec
 	// (ReadCompressedData(), called with m_compression_type) before parsing.
 	{
@@ -1174,10 +1169,7 @@ uint32_t WiaReader::read(void *ptr, uint32_t lba_start, uint32_t lba_len)
 			// entry_data_offset itself): round the entry's start down to
 			// a sector boundary and grow its size to compensate, exactly
 			// as Dolphin's ReadFromGroups() does, before dividing by
-			// chunk_size. Skipping this gives the right group index but
-			// the wrong group boundaries whenever data_offset isn't
-			// already chunk-size-aligned (verified against a real file:
-			// this corpus's first raw data entry starts at byte 128).
+			// chunk_size.
 			const uint64_t skipped = entry_data_offset % WIA_SECTOR_SIZE;
 			const uint64_t adj_data_offset = entry_data_offset - skipped;
 			const uint64_t adj_data_size = entry_data_size + skipped;

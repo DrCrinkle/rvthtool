@@ -52,8 +52,7 @@ struct WiaHashException {
  * AES-128-CBC encrypting both halves of each sector with the partition's
  * title key.
  *
- * NOTE: The H3 table is deliberately NOT handled here. Despite what an
- * earlier draft of the plan said, a Wii sector's hash block contains only
+ * The H3 table is handled separately. A Wii sector's hash block contains only
  * H0/H1/H2 plus padding (see Wii_Disc_Hashes_t, and Dolphin's
  * VolumeWii::HashBlock, which is likewise H3-free). The H3 table lives in
  * the partition's unencrypted header area, which WIA/RVZ stores as ordinary

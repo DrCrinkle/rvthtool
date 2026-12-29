@@ -197,14 +197,8 @@ private:
 	std::vector<WiaPartitionEntry_t> m_partitions;
 	std::vector<WiaRawDataEntry_t> m_rawData;
 
-	// NOTE: Internally normalized to the RVZ variant (WiaRvzGroupEntry_t)
-	// regardless of container type: WIA group entries are widened at
-	// load time with rvz_packed_size == 0. WiaGroupEntry_t (8 bytes) is
-	// not a prefix-compatible subset we can alias, and decodeGroup()
-	// needs rvz_packed_size uniformly available, so a single superset
-	// vector is simpler and safer than two parallel tables. See the
-	// task report for the reasoning; this is a deliberate deviation
-	// from the plan's literal member type.
+	// Widen WIA entries at load time with rvz_packed_size set to zero
+	// so both formats use the same in-memory group table.
 	std::vector<WiaRvzGroupEntry_t> m_groups;
 
 	// All regions of the image, sorted by end offset. See DataRegion.

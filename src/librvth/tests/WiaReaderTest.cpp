@@ -717,9 +717,8 @@ TEST(WiaPartitionRebuilderTest, ParseExceptionListsRejectsTruncatedRegion)
 
 // Reconstructs every generated variant and compares against one shared golden
 // ISO. All variants derive from the same source image, so they must all
-// produce identical output. See gen_wia_matrix.sh for how RVTH_TEST_MATRIX
-// gets populated, and the task report for which container/codec/block-size
-// combinations dolphin-tool will actually produce.
+// produce identical output. See gen_wia_matrix.sh for the combinations of
+// formats, codecs and block sizes used to populate RVTH_TEST_MATRIX.
 TEST(WiaReaderTest, MatrixVariantsAllReconstructExactly)
 {
 	const char *dir = getenv("RVTH_TEST_MATRIX");

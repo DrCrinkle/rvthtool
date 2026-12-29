@@ -373,6 +373,18 @@ IF(UNIX AND NOT APPLE)
 	SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fpic -fPIC")
 ENDIF(UNIX AND NOT APPLE)
 
+IF(BUILD_TESTING)
+	IF(UNIX)
+		ADD_EXECUTABLE(ConfigStoreTest tests/ConfigStoreTest.cpp config/ConfigStore.cpp config/ConfigDefaults.cpp)
+		ADD_DEPENDENCIES(ConfigStoreTest git_version)
+		TARGET_INCLUDE_DIRECTORIES(ConfigStoreTest PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}
+			${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_BINARY_DIR}/..)
+		TARGET_LINK_LIBRARIES(ConfigStoreTest PRIVATE gtest ${QT_NS}::Core)
+		ADD_TEST(NAME ConfigStoreTest COMMAND ConfigStoreTest)
+	ENDIF()
+ENDIF(BUILD_TESTING)
+
 # Translations.
 IF(ENABLE_NLS)
 	ADD_DEPENDENCIES(qrvthtool translations_target)

@@ -8,6 +8,7 @@
 
 #include "resign-nus.hpp"
 #include "print-info.hpp"
+#include "librvth/StagedOutput.hpp"
 
 #include "libwiicrypto/common.h"
 #include "libwiicrypto/byteswap.h"
@@ -130,14 +131,6 @@ static void updateExtraCerts(uint8_t *data, size_t size, bool isTMD, RVL_PKI pki
  */
 int resign_nus(const TCHAR *nus_dir, int recrypt_key)
 {
-	// Print the NUS information.
-	// TODO: Should we verify the hashes?
-	int ret = print_nus_info(nus_dir, false);
-	if (ret != 0) {
-		// Error printing the NUS information.
-		return ret;
-	}
-
 	// Construct the filenames.
 	tstring sf_tik = nus_dir;
 	sf_tik += DIR_SEP_CHR;
@@ -147,8 +140,25 @@ int resign_nus(const TCHAR *nus_dir, int recrypt_key)
 	sf_tmd += DIR_SEP_CHR;
 	sf_tmd += _T("title.tmd");
 
+	tstring sf_cert = nus_dir;
+	sf_cert += DIR_SEP_CHR;
+	sf_cert += _T("title.cert");
+
+	// Snapshot the destination identities before reading either input.
+	StagedOutput files[3];
+	int ret = files[0].begin(nullptr, sf_tik.c_str());
+	if (!ret) ret = files[1].begin(nullptr, sf_tmd.c_str());
+	if (!ret) ret = files[2].begin(nullptr, sf_cert.c_str());
+	if (ret != 0) {
+		_ftprintf(stderr, _T("*** ERROR staging NUS files: %s\n"), _tcserror(-ret));
+		return ret;
+	}
+
+	ret = print_nus_info(nus_dir, false);
+	if (ret != 0) return ret;
+
 	// Open the ticket and TMD.
-	FILE *f_tik = _tfopen(sf_tik.c_str(), _T("rb+"));
+	FILE *f_tik = _tfopen(sf_tik.c_str(), _T("rb"));
 	if (!f_tik) {
 		int err = errno;
 		if (err == 0) {
@@ -158,11 +168,10 @@ int resign_nus(const TCHAR *nus_dir, int recrypt_key)
 		return -err;
 	}
 
-	FILE *f_tmd = _tfopen(sf_tmd.c_str(), _T("rb+"));
+	FILE *f_tmd = _tfopen(sf_tmd.c_str(), _T("rb"));
 	if (!f_tmd) {
-		fclose(f_tik);
-
 		int err = errno;
+		fclose(f_tik);
 		if (err == 0) {
 			err = EIO;
 		}
@@ -171,37 +180,47 @@ int resign_nus(const TCHAR *nus_dir, int recrypt_key)
 	}
 
 	// Get the ticket and TMD sizes.
-	fseeko(f_tik, 0, SEEK_END);
-	const size_t tik_size = static_cast<size_t>(ftello(f_tik));
+	if (fseeko(f_tik, 0, SEEK_END) != 0 || fseeko(f_tmd, 0, SEEK_END) != 0) {
+		fclose(f_tik);
+		fclose(f_tmd);
+		_fputts(_T("*** ERROR seeking to end of NUS files.\n"), stderr);
+		return -EIO;
+	}
+	const auto tik_end = ftello(f_tik);
+	const auto tmd_end = ftello(f_tmd);
+	if (tik_end < 0 || tmd_end < 0 || fseeko(f_tik, 0, SEEK_SET) != 0 ||
+	    fseeko(f_tmd, 0, SEEK_SET) != 0) {
+		fclose(f_tik);
+		fclose(f_tmd);
+		_fputts(_T("*** ERROR reading NUS file positions.\n"), stderr);
+		return -EIO;
+	}
+	const size_t tik_size = static_cast<size_t>(tik_end);
 	if (tik_size < sizeof(WUP_Ticket)) {
 		fclose(f_tik);
 		fclose(f_tmd);
 		_fputts(_T("*** ERROR reading ticket file: Too small.\n"), stderr);
 		return -EIO;
-	} else if (tik_size > (64*1024)) {
+	} else if (tik_end > (64*1024)) {
 		fclose(f_tik);
 		fclose(f_tmd);
 		_fputts(_T("*** ERROR reading ticket file: Too big.\n"), stderr);
 		return -EIO;
 	}
-	fseeko(f_tmd, 0, SEEK_END);
-	const size_t tmd_size = static_cast<size_t>(ftello(f_tmd));
+	const size_t tmd_size = static_cast<size_t>(tmd_end);
 	if (tmd_size < (sizeof(WUP_TMD_Header) + sizeof(WUP_TMD_ContentInfoTable))) {
 		fclose(f_tik);
 		fclose(f_tmd);
 		_fputts(_T("*** ERROR reading TMD file: Too small.\n"), stderr);
 		return -EIO;
-	} else if (tmd_size > (128*1024)) {
+	} else if (tmd_end > (128*1024)) {
 		fclose(f_tik);
 		fclose(f_tmd);
 		_fputts(_T("*** ERROR reading TMD file: Too big.\n"), stderr);
 		return -EIO;
 	}
-	rewind(f_tik);
-	rewind(f_tmd);
 
 	// Read the ticket and TMD.
-	// TODO: Check for errors?
 	unique_ptr<uint8_t[]> tik_data(new uint8_t[tik_size]);
 	size_t sz_read = fread(tik_data.get(), 1, tik_size, f_tik);
 	if (sz_read != tik_size) {
@@ -218,6 +237,11 @@ int resign_nus(const TCHAR *nus_dir, int recrypt_key)
 		fclose(f_tik);
 		fclose(f_tmd);
 		_fputts(_T("*** ERROR reading TMD file: Short read.\n"), stderr);
+		return -EIO;
+	}
+	const int tik_close = fclose(f_tik);
+	if (fclose(f_tmd) != 0 || tik_close != 0) {
+		_fputts(_T("*** ERROR closing NUS inputs.\n"), stderr);
 		return -EIO;
 	}
 	WUP_TMD_Header *const pTmdHeader = reinterpret_cast<WUP_TMD_Header*>(tmd_data.get());
@@ -306,8 +330,6 @@ int resign_nus(const TCHAR *nus_dir, int recrypt_key)
 		default:
 			_ftprintf(stderr, _T("*** ERROR: Ticket has unsupported signature type: 0x%08X\n"),
 				be32_to_cpu(pTicket->signature_type));
-			fclose(f_tik);
-			fclose(f_tmd);
 			return 4;
 	}
 	switch (be32_to_cpu(pTmdHeader->rvl.signature_type)) {
@@ -320,8 +342,6 @@ int resign_nus(const TCHAR *nus_dir, int recrypt_key)
 		default:
 			_ftprintf(stderr, _T("*** ERROR: TMD has unsupported signature type: 0x%08X\n"),
 				be32_to_cpu(pTmdHeader->rvl.signature_type));
-			fclose(f_tik);
-			fclose(f_tmd);
 			return 5;
 	}
 
@@ -391,48 +411,44 @@ int resign_nus(const TCHAR *nus_dir, int recrypt_key)
 		}
 	}
 
-	// Write the new ticket and TMD.
-	rewind(f_tik);
-	rewind(f_tmd);
-	fwrite(tik_data.get(), 1, tik_size, f_tik);
-	fwrite(tmd_data.get(), 1, tmd_size, f_tmd);
-	fclose(f_tik);
-	fclose(f_tmd);
-
-	// Write title.cert.
-	tstring sf_cert = nus_dir;
-	sf_cert += DIR_SEP_CHR;
-	sf_cert += _T("title.cert");
-	FILE *f_cert = _tfopen(sf_cert.c_str(), _T("wb"));
-	if (!f_cert) {
-		int err = errno;
-		if (err == 0) {
-			err = EIO;
-		}
-		_ftprintf(stderr, _T("*** ERROR: Unable to write title.cert: %s\n"), _tcserror(err));
-		return -err;
-	}
+	// Complete all three streams before replacing any name.
+	FILE *const outputs[] = {files[0].releaseStream(), files[1].releaseStream(), files[2].releaseStream()};
+	const auto writeData = [&ret](FILE *fp, const void *data, size_t size) {
+		if (ret != 0) return;
+		if (!data || !size || fwrite(data, 1, size, fp) != size) ret = -EIO;
+	};
+	writeData(outputs[0], tik_data.get(), tik_size);
+	writeData(outputs[1], tmd_data.get(), tmd_size);
+	FILE *const f_cert = outputs[2];
 
 	// Certificate order: CA, CP, XS, SP (dev only)
 	const RVL_Cert *cert_data = cert_get(issuer_ca);
 	size_t cert_size = cert_get_size(issuer_ca);
-	fwrite(cert_data, 1, cert_size, f_cert);
+	writeData(f_cert, cert_data, cert_size);
 
 	cert_data = cert_get(issuer_cp);
 	cert_size = cert_get_size(issuer_cp);
-	fwrite(cert_data, 1, cert_size, f_cert);
+	writeData(f_cert, cert_data, cert_size);
 
 	cert_data = cert_get(issuer_xs);
 	cert_size = cert_get_size(issuer_xs);
-	fwrite(cert_data, 1, cert_size, f_cert);
+	writeData(f_cert, cert_data, cert_size);
 
 	if (issuer_sp != RVL_CERT_ISSUER_UNKNOWN) {
 		cert_data = cert_get(issuer_sp);
 		cert_size = cert_get_size(issuer_sp);
-		fwrite(cert_data, 1, cert_size, f_cert);
+		writeData(f_cert, cert_data, cert_size);
 	}
 
-	fclose(f_cert);
+	for (FILE *fp : outputs) {
+		const int err = StagedOutput::finish(fp);
+		if (!ret) ret = err;
+	}
+	if (!ret) ret = StagedOutput::commitSet(files, 3);
+	if (ret != 0) {
+		_ftprintf(stderr, _T("*** ERROR publishing NUS files: %s\n"), _tcserror(-ret));
+		return ret;
+	}
 
 	_fputts(_T("NUS resigning complete.\n"), stdout);
 	return 0;

@@ -212,7 +212,7 @@ int RvtHPrivate::recryptID(unsigned int bank)
 			err = EIO;
 		}
 		errno = err;
-		return ret;
+		return -err;
 	}
 
 	memcpy(&gcn, &sbuf.gcn, sizeof(gcn));
@@ -226,9 +226,8 @@ int RvtHPrivate::recryptID(unsigned int bank)
 				err = EIO;
 			}
 			errno = err;
-			return ret;
+			return -err;
 		}
-		reader->flush();
 
 		// Only if this area is empty!
 		if (isBlockEmpty(&sbuf.u8[0x80], 256)) {
@@ -241,9 +240,9 @@ int RvtHPrivate::recryptID(unsigned int bank)
 					err = EIO;
 				}
 				errno = err;
-				return ret;
+				return -err;
 			}
-			reader->flush();
+			return reader->flush();
 		}
 	} else {
 		// Wii. Write at the end of the partition header.
@@ -251,10 +250,7 @@ int RvtHPrivate::recryptID(unsigned int bank)
 		// Make sure the partition table is loaded.
 		ret = rvth_ptbl_load(entry);
 		if (ret != 0 || entry->pt_count == 0 || !entry->ptbl) {
-			// Unable to load the partition table.
-			err = -ret;
-			errno = err;
-			return ret;
+			return ret != 0 ? ret : RVTH_ERROR_NO_GAME_PARTITION;
 		}
 
 		// Write the ID at the end of each partition header.
@@ -300,7 +296,8 @@ int RvtHPrivate::recryptID(unsigned int bank)
 				}
 				return -err;
 			}
-			reader->flush();
+			ret = reader->flush();
+			if (ret != 0) return ret;
 		}
 	}
 
@@ -334,6 +331,8 @@ int RvtH::recryptWiiPartitions(unsigned int bank,
 {
 	uint32_t lba_size;
 
+	RvtHPrivate::WriteClaim claim(d_ptr);
+	if (!claim) return -EBUSY;
 	int ret = 0;	// errno or RvtH_Errors
 
 	// Certificates.
@@ -452,7 +451,7 @@ int RvtH::recryptWiiPartitions(unsigned int bank,
 		state.type = RVTH_PROGRESS_RECRYPT;
 		state.lba_processed = 0;
 		state.lba_total = 1;
-		callback(&state, userdata);
+		if (!callback(&state, userdata)) return -ECANCELED;
 	}
 
 	// Get the GCN disc header.
@@ -473,9 +472,7 @@ int RvtH::recryptWiiPartitions(unsigned int bank,
 	// Make sure the partition table is loaded.
 	ret = rvth_ptbl_load(entry);
 	if (ret != 0 || entry->pt_count == 0 || !entry->ptbl) {
-		// Unable to load the partition table.
-		errno = -ret;
-		return ret;
+		return ret != 0 ? ret : RVTH_ERROR_NO_GAME_PARTITION;
 	}
 
 	// Remove update partitions.
@@ -483,9 +480,7 @@ int RvtH::recryptWiiPartitions(unsigned int bank,
 	// removing them from the partition table.
 	ret = rvth_ptbl_RemoveUpdates(entry);
 	if (ret != 0 || entry->pt_count == 0 || !entry->ptbl) {
-		// Unable to remove update partitions.
-		errno = -ret;
-		return ret;
+		return ret != 0 ? ret : RVTH_ERROR_NO_GAME_PARTITION;
 	}
 
 	// Write the updated partition table.
@@ -723,14 +718,13 @@ int RvtH::recryptWiiPartitions(unsigned int bank,
 			break;
 	}
 
-	// If this is an HDD, write the bank table entry.
+	// Data precedes the commit record, including on direct library calls.
+	ret = reader->flush();
+	if (ret != 0) return ret;
 	if (isHDD()) {
-		// TODO: Check for errors.
-		d_ptr->writeBankEntry(bank);
+		ret = d_ptr->writeBankEntry(bank);
+		if (ret != 0) return ret;
 	}
-
-	// Finished processing the disc image.
-	reader->flush();
 
 	if (callback) {
 		state.lba_processed = 1;

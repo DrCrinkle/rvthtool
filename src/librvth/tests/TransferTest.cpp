@@ -49,6 +49,23 @@ protected:
 	}
 };
 
+TEST_F(TransferTest, ReusingWritableImageOverwritesOldBytesInHoles)
+{
+	RvtH output(dst.c_str(), static_cast<uint32_t>(image.size()/512), nullptr);
+	ASSERT_TRUE(output.isOpen());
+	Bytes dense(image.size(), 27);
+	std::copy_n(image.begin(), 512, dense.begin());
+	save(src, dense);
+	{
+		RvtH first(src.c_str());
+		ASSERT_EQ(0, first.copyToGcm(&output, 0));
+	}
+	save(src, image);
+	RvtH retry(src.c_str());
+	ASSERT_EQ(0, retry.copyToGcm(&output, 0));
+	EXPECT_TRUE(load(dst) == image);
+}
+
 TEST_F(TransferTest, FailedUpgradeDoesNotReplaceOpenStream)
 {
 	RefFile file(src.c_str());

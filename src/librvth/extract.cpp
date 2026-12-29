@@ -153,6 +153,8 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 
 	// Destination disc image.
 	RvtH_BankEntry *entry_dest;
+	off64_t previousSize;
+	bool overwrite;
 
 	if (!rvth_dest) {
 		errno = EINVAL;
@@ -206,11 +208,21 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 		goto end;
 	}
 
-	// FIXME: If the file existed and wasn't 0 bytes,
-	// either truncate it or don't do sparse writes.
-
-	// Make this a sparse file.
 	entry_dest = &rvth_dest->d_ptr->entries[0];
+	if (entry_src->extent_unknown || !entry_src->reader || !entry_dest->reader ||
+	    !entry_src->lba_len || entry_dest->reader->lba_len() != entry_src->lba_len ||
+	    !rvth_dest->d_ptr->file->isWritable() || this == rvth_dest) {
+		ret = -EINVAL;
+		goto end;
+	}
+	// Skipping zero runs is only correct on a fresh payload. Direct library
+	// callers can retry on the same writable output without truncating it.
+	previousSize = rvth_dest->d_ptr->file->size();
+	if (previousSize < 0) {
+		ret = -EIO;
+		goto end;
+	}
+	overwrite = previousSize > LBA_TO_BYTES(entry_dest->reader->lba_start());
 	ret = rvth_dest->d_ptr->file->makeSparse(LBA_TO_BYTES(entry_dest->lba_len));
 	if (ret != 0) {
 		// Error managing the sparse file.
@@ -257,8 +269,8 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 	}
 
 	// TODO: Optimize seeking? (Reader::write() seeks every time.)
-	lba_buf_max = entry_dest->lba_len & ~(LBA_COUNT_BUF-1);
-	lba_nonsparse = 0;
+	lba_buf_max = lba_copy_len & ~(LBA_COUNT_BUF-1);
+	lba_nonsparse = ~0U;
 	for (lba_count = 0; lba_count < lba_buf_max; lba_count += LBA_COUNT_BUF) {
 		if (callback) {
 			bool bRet;
@@ -272,8 +284,8 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 			}
 		}
 
-		// TODO: Error handling.
-		entry_src->reader->read(buf, lba_count, LBA_COUNT_BUF);
+		ret = entry_src->reader->readExact(buf, lba_count, LBA_COUNT_BUF);
+		if (ret != 0) goto end;
 
 		if (lba_count == 0) {
 			// Make sure we copy the disc header in if the
@@ -289,6 +301,12 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 			}
 		}
 
+		if (overwrite) {
+			ret = entry_dest->reader->writeExact(buf, lba_count, LBA_COUNT_BUF);
+			if (ret != 0) goto end;
+			lba_nonsparse = lba_count + LBA_COUNT_BUF - 1;
+			continue;
+		}
 		// Write the non-empty 4 KB blocks.
 		// NOTE: Adjacent non-empty blocks are coalesced into a single
 		// write() call, since Reader::write() seeks every time. Empty
@@ -300,8 +318,8 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 		{
 			const uint32_t lba_run = lba_count + (run_start / 512);
 			const uint32_t lba_run_len = run_size / 512;
-			entry_dest->reader->write(&buf[run_start], lba_run, lba_run_len);
-			//entry_dest->reader->flush();
+			ret = entry_dest->reader->writeExact(&buf[run_start], lba_run, lba_run_len);
+			if (ret != 0) goto end;
 			lba_nonsparse = lba_run + lba_run_len - 1;
 		}
 	}
@@ -322,19 +340,24 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 				goto end;
 			}
 		}
-		entry_src->reader->read(buf, lba_count, lba_left);
+		ret = entry_src->reader->readExact(buf, lba_count, lba_left);
+		if (ret != 0) goto end;
 
-		// Write the non-empty 512-byte blocks.
-		// NOTE: As above, adjacent non-empty blocks are coalesced.
+		if (overwrite) {
+			ret = entry_dest->reader->writeExact(buf, lba_count, lba_left);
+			if (ret != 0) goto end;
+			lba_nonsparse = lba_copy_len - 1;
+		}
+		// Only fresh destinations can skip zero sectors.
 		unsigned int run_start, run_size;
-		for (unsigned int sprs = 0;
+		for (unsigned int sprs = overwrite ? sz_left : 0;
 		     d_ptr->findNextSparseRun(buf, sz_left, 512, sprs, &run_start, &run_size);
 		     sprs = run_start + run_size)
 		{
 			const uint32_t lba_run = lba_count + (run_start / 512);
 			const uint32_t lba_run_len = run_size / 512;
-			entry_dest->reader->write(&buf[run_start], lba_run, lba_run_len);
-			//entry_dest->reader->flush();
+			ret = entry_dest->reader->writeExact(&buf[run_start], lba_run, lba_run_len);
+			if (ret != 0) goto end;
 			lba_nonsparse = lba_run + lba_run_len - 1;
 		}
 	}
@@ -356,14 +379,12 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 		// Last LBA was sparse.
 		// We'll need to write an actual zero block.
 		// TODO: Maybe not needed if ftruncate() succeeded?
-		// TODO: Check for errors.
 		memset(buf, 0, 512);
-		entry_dest->reader->write(buf, lba_copy_len-1, 1);
-		//entry_dest->reader->flush();
+		ret = entry_dest->reader->writeExact(buf, lba_copy_len-1, 1);
+		if (ret != 0) goto end;
 	}
 
-	// Flush the destination device.
-	entry_dest->reader->flush();
+	ret = entry_dest->reader->flush();
 
 end:
 	free(buf);

@@ -210,6 +210,10 @@ public:
 	~RvtH();
 
 private:
+	friend class RvtHPrivate;
+	// Private, uncommitted view used to finish a bank before publishing it.
+	RvtH();
+	RvtH(const TCHAR *filename, uint32_t lba_len, int *pErr, class StagedOutput *output);
 	RvtHPrivate *const d_ptr;
 	DISABLE_COPY(RvtH);
 

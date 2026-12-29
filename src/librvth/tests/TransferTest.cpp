@@ -49,6 +49,40 @@ protected:
 	}
 };
 
+TEST_F(TransferTest, SameFileAndHardLinkPreserveSource)
+{
+	RvtH input(src.c_str());
+	ASSERT_TRUE(input.isOpen());
+	ASSERT_EQ(0, unlink(dst.c_str()));
+	ASSERT_EQ(0, link(src.c_str(), dst.c_str()));
+	EXPECT_NE(0, input.extract(0, dst.c_str(), -1, 0));
+	EXPECT_NE(0, input.extract(0, src.c_str(), -1, 0));
+	EXPECT_TRUE(load(src) == image);
+}
+
+TEST_F(TransferTest, CancelPreservesDestinationAndRetryPublishesExactTail)
+{
+	RvtH input(src.c_str());
+	ASSERT_TRUE(input.isOpen());
+	const auto cancel = [](const RvtH_Progress_State *s, void*) { return s->lba_processed == 0; };
+	EXPECT_EQ(-ECANCELED, input.extract(0, dst.c_str(), -1, 0, cancel));
+	EXPECT_TRUE(load(dst) == original);
+	ASSERT_EQ(0, input.extract(0, dst.c_str(), -1, 0));
+	EXPECT_TRUE(load(dst) == image);
+}
+
+TEST_F(TransferTest, ShortFullBlockAndShortTailNeverPublish)
+{
+	for (const unsigned length : {MiB, 2 * MiB}) {
+		save(src, image);
+		RvtH input(src.c_str());
+		ASSERT_TRUE(input.isOpen());
+		ASSERT_EQ(0, truncate(src.c_str(), length));
+		EXPECT_EQ(-EIO, input.extract(0, dst.c_str(), -1, 0));
+		EXPECT_TRUE(load(dst) == original);
+	}
+}
+
 TEST_F(TransferTest, ReusingWritableImageOverwritesOldBytesInHoles)
 {
 	RvtH output(dst.c_str(), static_cast<uint32_t>(image.size()/512), nullptr);

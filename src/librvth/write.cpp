@@ -8,6 +8,7 @@
 
 #include "rvth.hpp"
 #include "rvth_p.hpp"
+#include "StagedOutput.hpp"
 #include "rvth_error.h"
 
 #include "byteswap.h"
@@ -36,7 +37,10 @@
  * @param pErr		[out,opt] Error code. (If negative, POSIX error; otherwise, see RvtH_Errors.)
  */
 RvtH::RvtH(const TCHAR *filename, uint32_t lba_len, int *pErr)
-	: d_ptr(new RvtHPrivate(this))
+	: RvtH(filename, lba_len, pErr, nullptr) { }
+
+RvtH::RvtH(const TCHAR *filename, uint32_t lba_len, int *pErr, StagedOutput *output)
+	: RvtH()
 {
 	RvtH_BankEntry *entry;
 
@@ -56,7 +60,8 @@ RvtH::RvtH(const TCHAR *filename, uint32_t lba_len, int *pErr)
 	d_ptr->imageType = RVTH_ImageType_GCM;
 
 	// Attempt to create the file.
-	d_ptr->file = std::make_shared<RefFile>(filename, true);
+	d_ptr->file = output ? std::make_shared<RefFile>(filename, output->releaseStream())
+	                     : std::make_shared<RefFile>(filename, true);
 	if (!d_ptr->file->isOpen()) {
 		// Error creating the file.
 		err = d_ptr->file->lastError();
@@ -80,7 +85,7 @@ RvtH::RvtH(const TCHAR *filename, uint32_t lba_len, int *pErr)
 
 	// Initialize the disc image reader.
 	entry->reader = Reader::open(d_ptr->file, entry->lba_start, entry->lba_len);
-	if (!entry->reader) {
+	if (!entry->reader || !entry->reader->isOpen()) {
 		// Error creating the disc image reader.
 		err = errno;
 		if (err == 0) {

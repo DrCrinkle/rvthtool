@@ -8,6 +8,7 @@
 
 #include "rvth.hpp"
 #include "rvth_p.hpp"
+#include "StagedOutput.hpp"
 #include "rvth_error.h"
 
 #include "ptbl.h"
@@ -60,27 +61,7 @@ static int64_t getDiskFreeSpace_lba(const TCHAR *filename)
 	int64_t freeSpace_lba = 0;
 	int ret;
 
-	// Check if the file exists already.
-	// If it does, it will be overwritten, so we can
-	// add its size to the free space.
-#ifdef _WIN32
-	struct _stati64 sbuf;
-	ret = ::_tstati64(filename, &sbuf);
-#else /* !_WIN32 */
-	struct stat sbuf;
-	ret = ::stat(filename, &sbuf);
-#endif /* _WIN32 */
-	if (ret == 0) {
-		// POSIX has st_blocks, which is *allocated* 512-byte blocks.
-		// Windows does not, so use the full size on Windows.
-		// TODO: CMake check? (https://cmake.org/cmake/help/v3.0/module/CheckStructHasMember.html)
-#ifdef _WIN32
-		freeSpace_lba  = static_cast<int64_t>(sbuf.st_size) / 512;
-		freeSpace_lba += (sbuf.st_size % 512 != 0);
-#else /* !_WIN32 */
-		freeSpace_lba  = static_cast<int64_t>(sbuf.st_blocks);
-#endif /* _WIN32 */
-	}
+	// The previous output remains allocated until the staged copy commits.
 
 #ifdef _WIN32
 	// Remove the filename portion.
@@ -426,6 +407,11 @@ int RvtH::extract(unsigned int bank, const TCHAR *filename,
 
 	// Create a standalone disc image.
 	RvtH_BankEntry *const entry = &d_ptr->entries[bank];
+	if (entry->extent_unknown || entry->type == RVTH_BankType_Unknown)
+		return RVTH_ERROR_BANK_UNKNOWN;
+	if (entry->type == RVTH_BankType_Empty) return RVTH_ERROR_BANK_EMPTY;
+	if (entry->type == RVTH_BankType_Wii_DL_Bank2) return RVTH_ERROR_BANK_DL_2;
+	if (!entry->reader || !entry->reader->isOpen() || !entry->lba_len) return -EIO;
 	const bool unenc_to_enc = (entry->type >= RVTH_BankType_Wii_SL &&
 				   entry->crypto_type == RVL_CryptoType_None &&
 				   recrypt_key > RVL_CryptoType_Unknown);
@@ -479,8 +465,13 @@ int RvtH::extract(unsigned int bank, const TCHAR *filename,
 		return -ENOSPC;
 	}
 
-	int ret = 0;
-	unique_ptr<RvtH> rvth_dest(new RvtH(filename, gcm_lba_len, &ret));
+	StagedOutput output;
+	const TCHAR *const source = d_ptr->file->filename();
+	int ret = d_ptr->file->checkIdentity(source);
+	if (ret != 0) return ret;
+	ret = output.begin(source, filename);
+	if (ret != 0) return ret;
+	unique_ptr<RvtH> rvth_dest(new RvtH(output.path(), gcm_lba_len, &ret, &output));
 	if (!rvth_dest->isOpen()) {
 		// Error creating the standalone disc image.
 		errno = EIO;
@@ -492,7 +483,6 @@ int RvtH::extract(unsigned int bank, const TCHAR *filename,
 
 	if (flags & RVTH_EXTRACT_PREPEND_SDK_HEADER) {
 		// Prepend 32k to the GCM.
-		size_t size;
 		Reader *const reader = rvth_dest->d_ptr->entries[0].reader;
 		uint8_t *const sdk_header = static_cast<uint8_t*>(calloc(1, SDK_HEADER_SIZE_BYTES));
 		if (!sdk_header) {
@@ -531,18 +521,9 @@ int RvtH::extract(unsigned int bank, const TCHAR *filename,
 				return RVTH_ERROR_BANK_UNKNOWN;
 		}
 
-		size = reader->write(sdk_header, 0, SDK_HEADER_SIZE_LBA);
-		reader->flush();
-		if (size != SDK_HEADER_SIZE_LBA) {
-			// Write error.
-			int ret = -errno;
-			if (ret == 0) {
-				ret = -EIO;
-			}
-			free(sdk_header);
-			return ret;
-		}
+		ret = reader->writeExact(sdk_header, 0, SDK_HEADER_SIZE_LBA);
 		free(sdk_header);
+		if (ret != 0) return ret;
 
 		// Remove the SDK header from the reader's offsets.
 		reader->lba_adjust(SDK_HEADER_SIZE_LBA);
@@ -562,8 +543,13 @@ int RvtH::extract(unsigned int bank, const TCHAR *filename,
 		}
 	}
 
-	return ret;
+	if (ret != 0) return ret;
+	ret = rvth_dest->d_ptr->file->close();
+	if (ret != 0) return ret;
+	return output.commit();
 }
+
+RvtH::RvtH() : d_ptr(new RvtHPrivate(this)) { }
 
 /**
  * Copy a bank from this HDD or standalone disc image to an RVT-H system.

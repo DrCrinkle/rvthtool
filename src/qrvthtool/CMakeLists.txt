@@ -383,6 +383,18 @@ IF(BUILD_TESTING)
 		TARGET_LINK_LIBRARIES(ConfigStoreTest PRIVATE gtest ${QT_NS}::Core)
 		ADD_TEST(NAME ConfigStoreTest COMMAND ConfigStoreTest)
 	ENDIF()
+	IF(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ENABLE_UDEV AND UDEV_LIBRARIES)
+		ADD_EXECUTABLE(ListenerDialogTest tests/ListenerDialogTest.cpp
+			windows/SelectDeviceDialog.cpp config/ConfigStore.cpp config/ConfigDefaults.cpp
+			RvtHModel.cpp FormatSize.cpp widgets/QItemView_Text.cpp ${CMAKE_CURRENT_BINARY_DIR}/ui_SelectDeviceDialog.h)
+		ADD_DEPENDENCIES(ListenerDialogTest git_version)
+		TARGET_INCLUDE_DIRECTORIES(ListenerDialogTest PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}
+			${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_BINARY_DIR}/..)
+		TARGET_LINK_LIBRARIES(ListenerDialogTest PRIVATE rvth gtest ${QT_NS}::Widgets)
+		ADD_TEST(NAME ListenerDialogTest COMMAND ListenerDialogTest)
+		SET_TESTS_PROPERTIES(ListenerDialogTest PROPERTIES TIMEOUT 15 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+	ENDIF()
 ENDIF(BUILD_TESTING)
 
 # Translations.

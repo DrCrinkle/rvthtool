@@ -178,17 +178,18 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 			return RVTH_ERROR_BANK_DL_2;
 	}
 
-	// Allocate the memory buffer.
-	uint8_t *const buf = (uint8_t*)malloc(BUF_SIZE);
-	if (!buf) {
-		// Error allocating memory.
-		err = errno;
-		if (err == 0) {
-			err = ENOMEM;
+	// Reads from 4 KiB-aligned image offsets can be much slower when the
+	// buffer starts just past a 4 KiB boundary. Keep the base for free().
+	constexpr size_t alignment = 4096;
+	uint8_t *const storage = static_cast<uint8_t*>(malloc(BUF_SIZE + alignment - 1));
+	if (!storage) {
+		if (errno == 0) {
+			errno = ENOMEM;
 		}
-		ret = -err;
-		goto end;
+		return -errno;
 	}
+	const size_t offset = reinterpret_cast<uintptr_t>(storage) % alignment;
+	uint8_t *const buf = storage + (offset ? alignment - offset : 0);
 
 	entry_dest = &rvth_dest->d_ptr->entries[0];
 	if (entry_src->extent_unknown || !entry_src->reader || !entry_dest->reader ||
@@ -369,7 +370,7 @@ int RvtH::copyToGcm(RvtH *rvth_dest, unsigned int bank_src, RvtH_Progress_Callba
 	ret = entry_dest->reader->flush();
 
 end:
-	free(buf);
+	free(storage);
 	if (err != 0) {
 		errno = err;
 	}

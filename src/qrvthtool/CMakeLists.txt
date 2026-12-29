@@ -395,6 +395,16 @@ IF(BUILD_TESTING)
 		ADD_TEST(NAME ListenerDialogTest COMMAND ListenerDialogTest)
 		SET_TESTS_PROPERTIES(ListenerDialogTest PROPERTIES TIMEOUT 15 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 	ENDIF()
+	ADD_EXECUTABLE(WorkerObjectTest tests/WorkerObjectTest.cpp
+		WorkerObject.cpp RvtHModel.cpp RvtHSortFilterProxyModel.cpp
+		widgets/BankEntryView.cpp FormatSize.cpp ${CMAKE_CURRENT_BINARY_DIR}/ui_BankEntryView.h)
+	TARGET_INCLUDE_DIRECTORIES(WorkerObjectTest PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}
+		${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_BINARY_DIR}/..)
+	TARGET_LINK_LIBRARIES(WorkerObjectTest PRIVATE rvth gtest ${QT_NS}::Widgets)
+	SET_WINDOWS_SUBSYSTEM(WorkerObjectTest CONSOLE)
+	ADD_TEST(NAME WorkerObjectTest COMMAND WorkerObjectTest)
+	SET_TESTS_PROPERTIES(WorkerObjectTest PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 ENDIF(BUILD_TESTING)
 
 # Translations.

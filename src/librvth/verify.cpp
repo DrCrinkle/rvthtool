@@ -425,7 +425,7 @@ int RvtH::verifyWiiPartitions(unsigned int bank,
 					errno = EIO;
 					return -EIO;
 				}
-				const uint32_t lba_remain = pte->lba_len - lba;
+				const uint32_t lba_remain = (pte->lba_start + pte->lba_len) - lba;
 				lba_size = reader->read(gdata_enc.get(), lba, lba_remain);
 				if (lba_size != lba_remain) {
 					// Read error.

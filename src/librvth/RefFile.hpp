@@ -51,6 +51,9 @@ public:
 
 private:
 	DISABLE_COPY(RefFile)
+#ifdef __linux__
+	friend class ScopedBankReadAdvice;
+#endif
 
 public:
 	/**

@@ -117,6 +117,33 @@ TEST(WiaReaderTest, LbaLenMatchesIsoSizeFromHeader)
 	EXPECT_EQ(want, bytes);
 }
 
+// Regression test for the openGcm() truncation bug: every direct
+// `WiaReader reader(f, 0, 0)` construction above bypasses the real trigger,
+// because lba_len == 0 already told the old code to fall back to the
+// header. The actual bug only showed up through RvtHPrivate::openGcm()
+// (rvth_p.cpp), which opens standalone disc images via:
+//   reader = Reader::open(f_img, 0, BYTES_TO_LBA(len));
+// where `len` is the compressed file size, not the logical image size.
+// Exercise the public RvtH API used by `rvthtool list`.
+TEST(WiaReaderTest, ImageLengthComesFromHeaderNotFileSize)
+{
+	const char *path = corpusFile();
+	if (!path) GTEST_SKIP() << "RVTH_TEST_RVZ not set";
+
+	int err = 0;
+	RvtH rvth(path, &err);
+	ASSERT_TRUE(rvth.isOpen()) << "RvtH failed to open " << path << ": " << err;
+
+	int bankErr = 0;
+	const RvtH_BankEntry *entry = rvth.bankEntry(0, &bankErr);
+	ASSERT_NE(nullptr, entry) << "bankEntry(0) failed: " << bankErr;
+
+	// 9193984 LBAs == 4707319808 bytes, from WiaHeader1_t.iso_file_size.
+	// The pre-fix code reported 705706 LBAs here (the compressed file
+	// size that openGcm() passes in as the constructor's lba_len).
+	EXPECT_EQ(9193984U, entry->lba_len);
+}
+
 TEST(WiaReaderTest, WriteIsRejected)
 {
 	const char *path = corpusFile();
@@ -239,6 +266,65 @@ TEST(WiaReaderTest, RejectsImpossibleContainerCodecCombinations)
 		buildMinimalContainer(false, WIA_CODEC_NONE, 2097152)));
 	EXPECT_TRUE(tryOpen(scratch, "accept-rvz-none.rvz",
 		buildMinimalContainer(true, WIA_CODEC_NONE, 32768)));
+}
+
+// Byte-exactness gate. Converts the corpus file to a raw ISO with
+// dolphin-tool, then streams our reconstruction and compares it.
+// This is the test that decides whether the feature works.
+//
+// RVTH_TEST_SCRATCH needs space for a 4.7–8.5 GB reference ISO.
+TEST(WiaReaderTest, FullImageMatchesDolphinConversion)
+{
+	const char *path = corpusFile();
+	if (!path) GTEST_SKIP() << "RVTH_TEST_RVZ not set";
+	const char *scratch = getenv("RVTH_TEST_SCRATCH");
+	if (!scratch) GTEST_SKIP() << "RVTH_TEST_SCRATCH not set";
+
+	const std::string iso = std::string(scratch) + "/golden.iso";
+	const std::string conv = "dolphin-tool convert -f iso -i \"" +
+		std::string(path) + "\" -o \"" + iso + "\"";
+	ASSERT_EQ(0, system(conv.c_str())) << "dolphin-tool conversion failed";
+
+	RefFilePtr f(new RefFile(path));
+	ASSERT_TRUE(f->isOpen());
+	WiaReader reader(f, 0, 0);
+	ASSERT_TRUE(reader.isOpen());
+
+	FILE *golden = fopen(iso.c_str(), "rb");
+	ASSERT_NE(nullptr, golden);
+
+	// Compare in 2 MB blocks so a mismatch names the offending offset
+	// instead of just saying "the images differ".
+	static constexpr uint32_t kBlockLba = 4096;	// 2 MB
+	std::vector<uint8_t> ours(kBlockLba * 512U);
+	std::vector<uint8_t> want(kBlockLba * 512U);
+	uint32_t lba = 0;
+	const uint32_t total = reader.lba_len();
+	while (lba < total) {
+		const uint32_t n = std::min(kBlockLba, total - lba);
+		ASSERT_EQ(n, reader.read(ours.data(), lba, n))
+			<< "read failed at LBA " << lba
+			<< " (byte offset " << (static_cast<uint64_t>(lba) * 512U)
+			<< "): " << strerror(errno);
+		ASSERT_EQ(n * 512U, fread(want.data(), 1, n * 512U, golden))
+			<< "golden ISO short at LBA " << lba;
+		if (memcmp(ours.data(), want.data(), n * 512U) != 0) {
+			// Narrow the report down to the first differing byte.
+			uint32_t i = 0;
+			while (ours[i] == want[i]) i++;
+			FAIL() << "mismatch at LBA " << lba
+				<< ", byte offset "
+				<< (static_cast<uint64_t>(lba) * 512U + i)
+				<< " (got 0x" << std::hex << static_cast<int>(ours[i])
+				<< ", want 0x" << static_cast<int>(want[i]) << std::dec << ")";
+		}
+		lba += n;
+	}
+	// The golden ISO must be exactly consumed.
+	uint8_t extra;
+	EXPECT_EQ(0U, fread(&extra, 1, 1, golden)) << "golden ISO longer than image";
+	fclose(golden);
+	unlink(iso.c_str());
 }
 
 }  // namespace

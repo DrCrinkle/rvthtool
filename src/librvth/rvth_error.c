@@ -91,6 +91,13 @@ const char *rvth_error(int err)
 
 		// tr: RVTH_ERROR_NDEV_GCN_NOT_SUPPORTED
 		QT_TRANSLATE_NOOP("RvtH|Error", "NDEV headers for GCN are currently not supported"),
+
+		// WIA/RVZ errors
+
+		// tr: RVTH_ERROR_WIA_UNSUPPORTED_COMPRESSION
+		QT_TRANSLATE_NOOP("RvtH|Error", "WIA/RVZ compression method is not supported"),
+		// tr: RVTH_ERROR_WIA_CORRUPTED
+		QT_TRANSLATE_NOOP("RvtH|Error", "WIA/RVZ file is corrupted"),
 	};
 	static_assert(ARRAY_SIZE(errtbl) == RVTH_ERROR_MAX, "Missing error descriptions!");
 

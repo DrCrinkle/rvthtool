@@ -10,6 +10,7 @@
 #include "PlainReader.hpp"
 #include "CisoReader.hpp"
 #include "WbfsReader.hpp"
+#include "WiaReader.hpp"
 
 // For LBA_TO_BYTES()
 #include "nhcd_structs.h"
@@ -114,6 +115,9 @@ Reader *Reader::open(const RefFilePtr &file, uint32_t lba_start, uint32_t lba_le
 	} else if (WbfsReader::isSupported(sbuf, sizeof(sbuf))) {
 		// This is a supported WBFS image.
 		return new WbfsReader(file, lba_start, lba_len);
+	} else if (WiaReader::isSupported(sbuf, sizeof(sbuf))) {
+		// This is a supported WIA or RVZ image.
+		return new WiaReader(file, lba_start, lba_len);
 	}
 
 	// Check for SDK headers.

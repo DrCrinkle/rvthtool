@@ -17,12 +17,10 @@ New in v2.0:
 
 Other features:
 * Lists all disc images currently installed on the RVT-H system.
-* Can find "deleted" images that aren't accessible on the RVT-H but are still
-  present on the HDD, and has an option to undelete these images.
-  * Can undelete any image deleted by rvtwriter, which only clears the
-    bank table entry.
-  * Can undelete Wii images that were "flushed" using the front-panel button.
-    * GameCube images deleted this way cannot currently be undeleted.
+* Finds deleted images that are still present on the HDD. If the original
+  size of a deleted Wii image is unknown, the tool lists it but won't
+  extract, verify or restore it. This avoids treating a dual-layer image
+  as a single-layer image.
 * Extracts disc images from an RVT-H system or HDD image into a GCM file.
   * Supports optional recryption to convert a debug-encrypted image to retail
     encryption with fake-signed ticket and TMD.
@@ -32,7 +30,9 @@ Other features:
   importing a retail Wii disc image, it will automatically be re-signed and
   re-encrypted using the debug keys. (Update partitions will be removed, since
   retail updates won't work properly on RVT-H.)
-  * Supported image formats: GCM, headered GCM, CISO, WBFS
+  * Supported inputs: GCM/ISO, headered GCM, CISO, WBFS, WIA and RVZ.
+  * WIA and RVZ are read-only formats. See [Compiling](doc/COMPILING.md)
+    for optional compression libraries and codec limitations.
   * Split WBFS is not currently supported. Combine the .wbfs and .wbfs1 files
     before processing.
 * Standalone disc image re-signing to convert e.g. retail to debug, debug
@@ -52,7 +52,16 @@ Other features:
 
 ## Usage
 
-The following commands assume `/dev/sdb` is the RVT-H device.
+To inspect a standalone image or extract it to a separate file, no reader
+or bank number is needed:
+
+```sh
+./rvthtool list disc.rvz
+./rvthtool extract disc.rvz disc.gcm
+```
+
+For device operations, run `./rvthtool query` first and use the device name
+it reports in place of `/dev/sdb`.
 
 Full unencrypted RVT-H disk image dumps taken from the front-panel USB port
 and by dumping the drive directly are also supported.

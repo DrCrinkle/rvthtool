@@ -33,7 +33,7 @@ namespace {
 // / .cpp copied verbatim, compiled against minimal stub Common/ headers)
 // that builds three 68-byte big-endian seeds -- all-zero, the words 0..16
 // counting up, and 0xDEADBEEF repeated -- and dumps GetBytes() output for
-// each. See task-3-report.md for the harness source and exact command.
+// each.
 struct LfgVector {
 	std::array<uint8_t, WiaJunk::SEED_SIZE> seed;
 	std::array<uint8_t, 64> expected;
@@ -120,7 +120,7 @@ namespace {
 // has no disc_id/disc_number concept -- Dolphin stores the LFG seed
 // directly in the WIA/RVZ container next to each junk-flagged group-data
 // length field (WIACompression.cpp's RVZPackDecompressor::Decompress());
-// it is not derived from disc metadata. See task-3-report.md.
+// it is not derived from disc metadata.
 constexpr std::array<uint8_t, WiaJunk::SEED_SIZE> kSeedA = {
 	0x11,0x22,0x33,0x44,0x10,0x23,0x32,0x45,0x13,0x20,0x31,0x46,0x12,0x21,0x30,0x47,
 	0x15,0x26,0x37,0x40,0x14,0x27,0x36,0x41,0x17,0x24,0x35,0x42,0x16,0x25,0x34,0x43,

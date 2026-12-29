@@ -1064,22 +1064,25 @@ void QRvtHToolWindow::markUiNotBusy(void)
 
 /** Actions **/
 
+// Open and Import accept the same standalone disc images.
+static QString discImagePatterns()
+{
+	return QStringLiteral("*.gcm *.wbfs *.ciso *.cso *.iso *.wia *.rvz");
+}
+
 /**
- * Open an RVT-H Reader disk image or standalone GCM disc image.
+ * Open an RVT-H Reader disk image or standalone disc image.
  */
 void QRvtHToolWindow::on_actionOpenDiskImage_triggered(void)
 {
 	Q_D(QRvtHToolWindow);
 
-	// TODO: Remove the space before the "*.raw"?
-	// On Linux, Qt shows an extra space after the filter name, since
-	// it doesn't show the extension. Not sure about Windows...
 	const QString allSupportedFilter = tr("All Supported Files") +
-		QStringLiteral(" (*.img *.bin *.gcm *.wbfs *.ciso *.cso *.iso)");
+		QStringLiteral(" (*.img *.bin %1)").arg(discImagePatterns());
 	const QString hddFilter = tr("RVT-H Reader Disk Image Files") +
 		QStringLiteral(" (*.img *.bin)");
 	const QString gcmFilter = tr("GameCube/Wii Disc Image Files") +
-		QStringLiteral(" (*.gcm *.wbfs *.ciso *.cso *.iso)");
+		QStringLiteral(" (%1)").arg(discImagePatterns());
 	const QString allFilter = tr("All Files") + QStringLiteral(" (*)");
 
 	// NOTE: Using a QFileDialog instead of QFileDialog::getOpenFileName()
@@ -1240,8 +1243,7 @@ void QRvtHToolWindow::on_actionImport_triggered(void)
 	QString filename = QFileDialog::getOpenFileName(this,
 		tr("Import Disc Image"),
 		QString(),	// Default filename (TODO)
-		// TODO: Remove extra space from the filename filter?
-		tr("GameCube/Wii Disc Images") + QStringLiteral(" (*.gcm *.wbfs *.ciso);;") +
+		tr("GameCube/Wii Disc Images") + QStringLiteral(" (%1);;").arg(discImagePatterns()) +
 		tr("All Files") + QStringLiteral(" (*)"));
 	if (filename.isEmpty()) {
 		return;

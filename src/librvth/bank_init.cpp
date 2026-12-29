@@ -23,6 +23,7 @@
 // C includes. (C++ namespace)
 #include <cassert>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 
 /**
@@ -596,6 +597,45 @@ int rvth_init_BankEntry_AppLoader(RvtH_BankEntry *entry)
 }
 
 /**
+ * A cleared NHCD row loses the original length, including any trailing padding.
+ * Partition headers can prove a minimum extent, never the original disc length.
+ * Do not read a possible neighbor's data while trying to establish ownership.
+ */
+static uint32_t deletedWiiMinimum(RvtH_BankEntry *entry)
+{
+	if (rvth_ptbl_load(entry) != 0 || !entry->pt_count) {
+		return 0;
+	}
+
+	constexpr uint32_t wordsPerLba = LBA_SIZE / 4;
+	constexpr uint32_t headerLbas = BYTES_TO_LBA(sizeof(RVL_PartitionHeader));
+	uint32_t end = 0;
+	for (unsigned int i = 0; i < entry->pt_count; ++i) {
+		const uint32_t start = entry->ptbl[i].lba_start;
+		if (start < BYTES_TO_LBA(0x50000) || start < end ||
+		    start + headerLbas > entry->reader->lba_len()) {
+			return 0;
+		}
+		RVL_PartitionHeader header;
+		if (entry->reader->readExact(&header, start, headerLbas) != 0) {
+			return 0;
+		}
+		const uint32_t offset = be32_to_cpu(header.data_offset);
+		const uint32_t size = be32_to_cpu(header.data_size);
+		if (offset < sizeof(header) / 4 || offset % wordsPerLba ||
+		    !size || size % wordsPerLba) {
+			return 0;
+		}
+		// Convert from 34-bit byte addresses before adding, not after.
+		end = start + offset / wordsPerLba + size / wordsPerLba;
+		if (end > NHCD_BANK_WII_DL_SIZE_RVTR_LBA) {
+			return 0;
+		}
+	}
+	return end;
+}
+
+/**
  * Initialize an RVT-H bank entry from an opened HDD image.
  * @param entry			[out] RvtH_BankEntry
  * @param f_img			[in] RefFile
@@ -610,8 +650,6 @@ int rvth_init_BankEntry(RvtH_BankEntry *entry, const RefFilePtr &f_img,
 	const char *nhcd_timestamp)
 {
 	uint32_t reader_lba_len;
-	bool isDeleted;
-
 	int ret;	// errno or RvtH_Errors
 
 	// Initialize the standard properties.
@@ -632,7 +670,7 @@ int rvth_init_BankEntry(RvtH_BankEntry *entry, const RefFilePtr &f_img,
 
 	// Read the GCN disc header.
 	// TODO: For non-deleted banks, verify the magic number?
-	ret = rvth_disc_header_get(f_img.get(), lba_start, &entry->discHeader, &isDeleted);
+	ret = rvth_disc_header_get(f_img.get(), lba_start, &entry->discHeader, nullptr);
 	if (ret < 0) {
 		// Error...
 		// TODO: Mark the bank as invalid?
@@ -640,13 +678,12 @@ int rvth_init_BankEntry(RvtH_BankEntry *entry, const RefFilePtr &f_img,
 		return ret;
 	}
 
-	// If the original bank type is empty, or the disc header is zeroed,
-	// this bank is deleted.
-	entry->is_deleted = (isDeleted | (type == RVTH_BankType_Empty && ret >= RVTH_BankType_GCN));
-	if (entry->is_deleted) {
-		// Bank type was determined by rvth_disc_header_get().
-		type = (uint8_t)ret;
-		entry->type = type;
+	// A reconstructed disc header alone does not cancel an active NHCD
+	// allocation or override its layer count. Only probe cleared rows.
+	if (type == RVTH_BankType_Empty && ret >= RVTH_BankType_GCN) {
+		entry->is_deleted = true;
+		entry->type = type = static_cast<uint8_t>(ret);
+		entry->extent_unknown = (type == RVTH_BankType_Wii_SL);
 	}
 
 	// Determine the maximum LBA length for the Reader:
@@ -690,9 +727,13 @@ int rvth_init_BankEntry(RvtH_BankEntry *entry, const RefFilePtr &f_img,
 	// Set the bank entry's LBA length.
 	entry->lba_len = lba_len;
 
-	// Initialize the disc image reader.
-	// TODO: Error handling.
+	// Probe a cleared row through a reader bounded to its own bank. Its
+	// capacity is independent of the original image's missing length.
 	entry->reader = Reader::open(f_img, lba_start, reader_lba_len);
+	if (!entry->reader || !entry->reader->isOpen()) {
+		entry->lba_len = 0;
+		return -EIO;
+	}
 
 	if (type == RVTH_BankType_Empty) {
 		// We're done here.
@@ -707,10 +748,25 @@ int rvth_init_BankEntry(RvtH_BankEntry *entry, const RefFilePtr &f_img,
 	// TODO: Error handling.
 	// Initialize the region code.
 	rvth_init_BankEntry_region(entry);
+	if (entry->extent_unknown) {
+		entry->lba_len = deletedWiiMinimum(entry);
+		if (entry->lba_len == 0) {
+			// Never cache a partition length derived from bank capacity.
+			free(entry->ptbl);
+			entry->ptbl = nullptr;
+			entry->pt_count = 0;
+			return 0;
+		}
+		pt_entry_t &last = entry->ptbl[entry->pt_count - 1];
+		last.lba_len = entry->lba_len - last.lba_start;
+		// openHDD checks the next NHCD row before assigning both banks.
+	}
 	// Initialize the encryption status.
 	rvth_init_BankEntry_crypto(entry);
-	// Initialize the AppLoader error status.
-	rvth_init_BankEntry_AppLoader(entry);
+	// An AppLoader may refer to payload beyond our one-slot probe reader.
+	if (!entry->extent_unknown || entry->lba_len <= entry->reader->lba_len()) {
+		rvth_init_BankEntry_AppLoader(entry);
+	}
 
 	// We're done here.
 	return 0;

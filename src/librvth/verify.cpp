@@ -139,6 +139,9 @@ int RvtH::verifyWiiPartitions(unsigned int bank,
 
 	// Make sure this is a Wii disc.
 	RvtH_BankEntry *const entry = &d_ptr->entries[bank];
+	if (entry->extent_unknown) {
+		return RVTH_ERROR_BANK_UNKNOWN;
+	}
 	switch (entry->type) {
 		case RVTH_BankType_Wii_SL:
 		case RVTH_BankType_Wii_DL:

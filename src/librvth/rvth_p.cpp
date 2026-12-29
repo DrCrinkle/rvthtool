@@ -414,13 +414,6 @@ int RvtHPrivate::openHDD(const RefFilePtr &f_img)
 		uint32_t lba_start = 0, lba_len = 0;
 		uint8_t type = RVTH_BankType_Unknown;
 
-		if (i > 0 && (rvth_entry-1)->type == RVTH_BankType_Wii_DL) {
-			// Second bank for a dual-layer Wii image.
-			rvth_entry->type = RVTH_BankType_Wii_DL_Bank2;
-			rvth_entry->timestamp = -1;
-			continue;
-		}
-
 		ret = f_img->seeko(addr, SEEK_SET);
 		if (ret != 0) {
 			// Seek error.
@@ -465,6 +458,21 @@ int RvtHPrivate::openHDD(const RefFilePtr &f_img)
 				// TODO: Cannot start in Bank 8.
 				type = RVTH_BankType_Wii_DL;
 				break;
+		}
+
+		// Read both NHCD rows before claiming a second bank. A partition
+		// crossing the slot boundary is evidence of a deleted DL image,
+		// but never takes precedence over an indexed neighbor.
+		if (i > 0 && !(i == 1 && bankCount > NHCD_BANK_COUNT)) {
+			RvtH_BankEntry &prev = entries[i-1];
+			const bool inferredDL = prev.extent_unknown && prev.lba_len > NHCD_BANK_SIZE_LBA;
+			if (type == RVTH_BankType_Empty && (prev.type == RVTH_BankType_Wii_DL || inferredDL)) {
+				prev.type = RVTH_BankType_Wii_DL;
+				rvth_entry->type = RVTH_BankType_Wii_DL_Bank2;
+				rvth_entry->lba_start = NHCD_BANK_START_LBA(i, bankCount);
+				rvth_entry->timestamp = -1;
+				continue;
+			}
 		}
 
 		// For valid types, use the listed LBAs if they're non-zero.

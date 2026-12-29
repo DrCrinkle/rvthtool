@@ -636,6 +636,67 @@ TEST(WiaPartitionRebuilderTest, ParseExceptionListsRejectsTruncatedRegion)
 		1, true, &lists, &region));
 }
 
+// Reconstructs every generated variant and compares against one shared golden
+// ISO. All variants derive from the same source image, so they must all
+// produce identical output. See gen_wia_matrix.sh for how RVTH_TEST_MATRIX
+// gets populated, and the task report for which container/codec/block-size
+// combinations dolphin-tool will actually produce.
+TEST(WiaReaderTest, MatrixVariantsAllReconstructExactly)
+{
+	const char *dir = getenv("RVTH_TEST_MATRIX");
+	if (!dir) GTEST_SKIP() << "RVTH_TEST_MATRIX not set";
+	const char *path = corpusFile();
+	if (!path) GTEST_SKIP() << "RVTH_TEST_RVZ not set";
+	const char *scratch = getenv("RVTH_TEST_SCRATCH");
+	if (!scratch) GTEST_SKIP() << "RVTH_TEST_SCRATCH not set";
+
+	// One golden ISO from the original source, reused for every variant.
+	const std::string iso = std::string(scratch) + "/matrix-golden.iso";
+	const std::string conv = "dolphin-tool convert -f iso -i \"" +
+		std::string(path) + "\" -o \"" + iso + "\"";
+	ASSERT_EQ(0, system(conv.c_str()));
+
+	std::string ls = std::string("ls -1 \"") + dir + "\"";
+	FILE *p = popen(ls.c_str(), "r");
+	ASSERT_NE(nullptr, p);
+	std::vector<std::string> names;
+	char line[512];
+	while (fgets(line, sizeof(line), p)) {
+		std::string s(line);
+		while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+		if (!s.empty()) names.push_back(s);
+	}
+	pclose(p);
+	ASSERT_FALSE(names.empty()) << "no variants in " << dir;
+
+	for (const auto &name : names) {
+		const std::string variant = std::string(dir) + "/" + name;
+		SCOPED_TRACE(variant);
+
+		RefFilePtr f(new RefFile(variant.c_str()));
+		ASSERT_TRUE(f->isOpen());
+		WiaReader reader(f, 0, 0);
+		ASSERT_TRUE(reader.isOpen()) << "failed to open " << name;
+
+		FILE *golden = fopen(iso.c_str(), "rb");
+		ASSERT_NE(nullptr, golden);
+		constexpr uint32_t kBlockLba = 4096;
+		std::vector<uint8_t> ours(kBlockLba * 512U), want(kBlockLba * 512U);
+		uint32_t lba = 0;
+		const uint32_t total = reader.lba_len();
+		while (lba < total) {
+			const uint32_t n = std::min(kBlockLba, total - lba);
+			ASSERT_EQ(n, reader.read(ours.data(), lba, n)) << "at LBA " << lba;
+			ASSERT_EQ(n * 512U, fread(want.data(), 1, n * 512U, golden));
+			ASSERT_EQ(0, memcmp(ours.data(), want.data(), n * 512U))
+				<< "mismatch at LBA " << lba;
+			lba += n;
+		}
+		fclose(golden);
+	}
+	unlink(iso.c_str());
+}
+
 #ifdef _MSC_VER
 # define RVTH_CDECL __cdecl
 #else

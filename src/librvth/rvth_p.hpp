@@ -150,6 +150,9 @@ public:
 	int writeBankEntry(unsigned int bank, time_t *pTimestamp = nullptr,
 		const RvtH_BankEntry *pending = nullptr);
 
+	// A null iosForce requests raw copy without import post-processing.
+	int importBank(RvtH *source, unsigned int bank_dest, unsigned int bank_src,
+		RvtH_Progress_Callback callback, void *userdata, const int *iosForce);
 	bool reservedByPrevious(unsigned int bank) const {
 		return bank > 0 && !(bank == 1 && bankCount() > 8) &&
 			entries[bank-1].extent_unknown;

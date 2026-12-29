@@ -392,8 +392,9 @@ void QRvtHToolWindowPrivate::updateActionEnableStatus(void)
 		return;
 	}
 
-	// Enable Extract if the bank is *not* empty.
-	ui.actionExtract->setEnabled(entry->type != RVTH_BankType_Empty);
+	// A deleted Wii header alone does not establish a safe copy length.
+	ui.actionExtract->setEnabled(!entry->extent_unknown && entry->type >= RVTH_BankType_GCN &&
+		entry->type != RVTH_BankType_Wii_DL_Bank2);
 
 	// d->write_enabled indicates if we can use writing functions.
 	// True if using an actual RVT-H Reader with valid NHCD table;
@@ -410,7 +411,7 @@ void QRvtHToolWindowPrivate::updateActionEnableStatus(void)
 			// Enable Import and Undelete if the bank is deleted.
 			// Enable Delete if the bank is not deleted.
 			ui.actionImport->setEnabled(entry->is_deleted);
-			ui.actionUndelete->setEnabled(entry->is_deleted);
+			ui.actionUndelete->setEnabled(entry->is_deleted && !entry->extent_unknown);
 			ui.actionDelete->setEnabled(!entry->is_deleted);
 		}
 	} else {

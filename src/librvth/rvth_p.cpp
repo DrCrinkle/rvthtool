@@ -24,6 +24,42 @@
 #include <cerrno>
 #include <cstring>
 
+#ifdef __linux__
+#  include <fcntl.h>
+#  include <sys/stat.h>
+
+// Bank headers are far apart. Suppress block-device readahead while probing,
+// then restore it for transfers using the same open file description.
+class ScopedBankReadAdvice
+{
+public:
+	explicit ScopedBankReadAdvice(const RefFile &file)
+	{
+		const int savedErrno = errno;
+		const int fd = fileno(file.m_file);
+		struct stat sb;
+		if (fd >= 0 && fstat(fd, &sb) == 0 && S_ISBLK(sb.st_mode) &&
+		    posix_fadvise(fd, 0, 0, POSIX_FADV_RANDOM) == 0) {
+			m_fd = fd;
+		}
+		errno = savedErrno;
+	}
+
+	~ScopedBankReadAdvice()
+	{
+		if (m_fd >= 0) {
+			const int savedErrno = errno;
+			posix_fadvise(m_fd, 0, 0, POSIX_FADV_NORMAL);
+			errno = savedErrno;
+		}
+	}
+
+private:
+	DISABLE_COPY(ScopedBankReadAdvice)
+	int m_fd = -1;
+};
+#endif
+
 RvtHPrivate::RvtHPrivate(RvtH *q)
 	: q_ptr(q)
 	, imageType(RVTH_ImageType_Unknown)
@@ -320,6 +356,10 @@ int RvtHPrivate::openHDD(const RefFilePtr &f_img)
 
 	off64_t addr;
 	size_t size;
+
+#ifdef __linux__
+	const ScopedBankReadAdvice advice(*f_img);
+#endif
 
 	// Check the bank table header.
 	nhcdHeader.reset(new NHCD_BankTable_Header);

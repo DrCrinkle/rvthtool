@@ -73,7 +73,7 @@ SET_WINDOWS_SUBSYSTEM(WiaReaderTest CONSOLE)
 ADD_TEST(NAME WiaReaderTest COMMAND WiaReaderTest)
 
 IF(UNIX)
-	FOREACH(test TransferTest)
+	FOREACH(test TransferTest MappedReaderTest)
 		ADD_EXECUTABLE(${test} ${test}.cpp)
 		TARGET_LINK_LIBRARIES(${test} rvth gtest)
 		ADD_TEST(NAME ${test} COMMAND ${test})

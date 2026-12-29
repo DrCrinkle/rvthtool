@@ -124,7 +124,8 @@ int RvtH::deleteBank(unsigned int bank)
 		return -ERANGE;
 	}
 
-	// Make the RVT-H object writable.
+	RvtHPrivate::WriteClaim claim(d_ptr);
+	if (!claim) return -EBUSY;
 	int ret = d_ptr->makeWritable();
 	if (ret != 0) {
 		// Could not make the RVT-H object writable.
@@ -161,15 +162,11 @@ int RvtH::deleteBank(unsigned int bank)
 			return RVTH_ERROR_BANK_DL_2;
 	}
 
-	// Delete the bank and write the entry.
-	rvth_entry->is_deleted = true;
-	rvth_entry->timestamp = -1;
-	ret = d_ptr->writeBankEntry(bank);
-	d_ptr->file->flush();
-	if (ret != 0) {
-		// Error deleting the bank...
-		rvth_entry->is_deleted = false;
-	}
+	RvtH_BankEntry pending = *rvth_entry;
+	pending.is_deleted = true;
+	pending.timestamp = -1;
+	ret = d_ptr->writeBankEntry(bank, nullptr, &pending);
+	if (ret == 0) *rvth_entry = pending;
 	return ret;
 }
 
@@ -190,7 +187,8 @@ int RvtH::undeleteBank(unsigned int bank)
 		return -ERANGE;
 	}
 
-	// Make the RVT-H object writable.
+	RvtHPrivate::WriteClaim claim(d_ptr);
+	if (!claim) return -EBUSY;
 	int ret = d_ptr->makeWritable();
 	if (ret != 0) {
 		// Could not make the RVT-H object writable.
@@ -227,27 +225,22 @@ int RvtH::undeleteBank(unsigned int bank)
 			return RVTH_ERROR_BANK_DL_2;
 	}
 
-	// Restore the disc header if necessary.
-	uint8_t sbuf[LBA_SIZE];	// sector buffer
-	uint32_t lba_size = rvth_entry->reader->read(sbuf, 0, 1);
-	if (lba_size == 1) {
-		// Check if the disc header is correct.
-		if (memcmp(sbuf, &rvth_entry->discHeader, sizeof(rvth_entry->discHeader)) != 0) {
-			// Disc header is incorrect.
-			// Restore it.
-			memcpy(sbuf, &rvth_entry->discHeader, sizeof(rvth_entry->discHeader));
-			// TODO: Check for errors.
-			rvth_entry->reader->write(sbuf, 0, 1);
-		}
+	if (rvth_entry->extent_unknown || d_ptr->reservedByPrevious(bank)) return RVTH_ERROR_BANK_UNKNOWN;
+	if (!rvth_entry->reader) return -EIO;
+	uint8_t sbuf[LBA_SIZE];
+	ret = rvth_entry->reader->readExact(sbuf, 0, 1);
+	if (ret != 0) return ret;
+	if (memcmp(sbuf, &rvth_entry->discHeader, sizeof(rvth_entry->discHeader)) != 0) {
+		memcpy(sbuf, &rvth_entry->discHeader, sizeof(rvth_entry->discHeader));
+		ret = rvth_entry->reader->writeExact(sbuf, 0, 1);
+		if (ret != 0) return ret;
+		ret = rvth_entry->reader->flush();
+		if (ret != 0) return ret;
 	}
 
-	// Undelete the bank and write the entry.
-	rvth_entry->is_deleted = false;
-	ret = d_ptr->writeBankEntry(bank, &rvth_entry->timestamp);
-	d_ptr->file->flush();
-	if (ret != 0) {
-		// Error undeleting the bank...
-		rvth_entry->is_deleted = true;
-	}
+	RvtH_BankEntry pending = *rvth_entry;
+	pending.is_deleted = false;
+	ret = d_ptr->writeBankEntry(bank, &pending.timestamp, &pending);
+	if (ret == 0) *rvth_entry = pending;
 	return ret;
 }

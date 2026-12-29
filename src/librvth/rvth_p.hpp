@@ -16,6 +16,7 @@
 #include "nhcd_structs.h"
 
 // C++ STL classes
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -28,6 +29,7 @@ public:
 
 private:
 	RvtH *const q_ptr;
+	std::atomic_flag writing = ATOMIC_FLAG_INIT;
 	DISABLE_COPY(RvtHPrivate)
 
 public:
@@ -120,6 +122,17 @@ public:
 	}
 
 public:
+	// Callback reentry is possible even on a single thread. Never block a
+	// nested writer waiting for the very callback it is running inside.
+	class WriteClaim {
+		RvtHPrivate *owner;
+		DISABLE_COPY(WriteClaim)
+	public:
+		explicit WriteClaim(RvtHPrivate *p) : owner(p->writing.test_and_set() ? nullptr : p) {}
+		~WriteClaim() { if (owner) owner->writing.clear(); }
+		explicit operator bool() const { return owner != nullptr; }
+	};
+
 	/** Private functions **/
 
 	/**
@@ -134,7 +147,13 @@ public:
 	 * @param pTimestamp	[out,opt] Timestamp written to the bank entry.
 	 * @return Error code. (If negative, POSIX error; otherwise, see RvtH_Errors.)
 	 */
-	int writeBankEntry(unsigned int bank, time_t *pTimestamp = nullptr);
+	int writeBankEntry(unsigned int bank, time_t *pTimestamp = nullptr,
+		const RvtH_BankEntry *pending = nullptr);
+
+	bool reservedByPrevious(unsigned int bank) const {
+		return bank > 0 && !(bank == 1 && bankCount() > 8) &&
+			entries[bank-1].extent_unknown;
+	}
 
 public:
 	/** Recryption functions (recrypt.cpp) **/

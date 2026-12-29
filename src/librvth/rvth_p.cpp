@@ -505,6 +505,7 @@ fail:
  */
 int RvtHPrivate::makeWritable(void)
 {
+	if (isHDD() && nhcdStatus != NHCD_STATUS_OK) return RVTH_ERROR_NHCD_TABLE_MAGIC;
 	if (file->isWritable()) {
 		// RVT-H is already writable.
 		return 0;
@@ -536,7 +537,7 @@ int RvtHPrivate::makeWritable(void)
  * @param pTimestamp	[out,opt] Timestamp written to the bank entry.
  * @return Error code. (If negative, POSIX error; otherwise, see RvtH_Errors.)
  */
-int RvtHPrivate::writeBankEntry(unsigned int bank, time_t *pTimestamp)
+int RvtHPrivate::writeBankEntry(unsigned int bank, time_t *pTimestamp, const RvtH_BankEntry *pending)
 {
 	if (!isHDD()) {
 		// Standalone disc image. No bank table.
@@ -561,7 +562,7 @@ int RvtHPrivate::writeBankEntry(unsigned int bank, time_t *pTimestamp)
 
 	// If the bank entry is deleted, then it should be
 	// all zeroes, so skip all of this.
-	RvtH_BankEntry *const rvth_entry = &entries[bank];
+	const RvtH_BankEntry *const rvth_entry = pending ? pending : &entries[bank];
 	if (!rvth_entry->is_deleted) {
 		// Bank entry is not deleted.
 		// Construct the NHCD bank entry.
@@ -621,15 +622,15 @@ int RvtHPrivate::writeBankEntry(unsigned int bank, time_t *pTimestamp)
 		}
 		return -errno;
 	}
-	size_t size = file->write(&nhcd_entry, 1, sizeof(nhcd_entry));
-	if (size != sizeof(nhcd_entry)) {
-		// Write error.
-		if (errno == 0) {
-			errno = EIO;
-		}
-		return -errno;
+	errno = 0;
+	const size_t size = file->write(&nhcd_entry, 1, sizeof(nhcd_entry));
+	ret = size == sizeof(nhcd_entry) ? file->flush() : (errno ? -errno : -EIO);
+	if (ret != 0) {
+		// A failed barrier cannot tell whether a new active row reached disk.
+		// A retry must not treat it as a reusable deleted slot.
+		entries[bank].type = RVTH_BankType_Unknown;
+		entries[bank].is_deleted = false;
+		nhcdStatus = NHCD_STATUS_UNKNOWN;
 	}
-
-	// Bank entry written successfully.
-	return 0;
+	return ret;
 }

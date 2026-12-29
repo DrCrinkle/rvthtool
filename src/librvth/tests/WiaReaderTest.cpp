@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later                               *
  ***************************************************************************/
 
+#include "librvth/reader/WiaReader.hpp"
 #include "librvth/reader/WiaPartitionRebuilder.hpp"
 #include "librvth/reader/wia_structs.h"
 #include "librvth/RefFile.hpp"
@@ -31,6 +32,216 @@
 #else
 #  include <unistd.h>
 #endif
+
+namespace {
+
+static const char *corpusFile()
+{
+	return getenv("RVTH_TEST_RVZ");
+}
+
+TEST(WiaReaderTest, IsSupportedAcceptsRvzMagic)
+{
+	std::array<uint8_t, 4096> sbuf{};
+	sbuf[0] = 'R'; sbuf[1] = 'V'; sbuf[2] = 'Z'; sbuf[3] = 0x01;
+	EXPECT_TRUE(WiaReader::isSupported(sbuf.data(), sbuf.size()));
+}
+
+TEST(WiaReaderTest, IsSupportedAcceptsWiaMagic)
+{
+	std::array<uint8_t, 4096> sbuf{};
+	sbuf[0] = 'W'; sbuf[1] = 'I'; sbuf[2] = 'A'; sbuf[3] = 0x01;
+	EXPECT_TRUE(WiaReader::isSupported(sbuf.data(), sbuf.size()));
+}
+
+TEST(WiaReaderTest, IsSupportedRejectsOtherFormats)
+{
+	std::array<uint8_t, 4096> sbuf{};
+	// CISO magic must not be claimed by this reader.
+	sbuf[0] = 'C'; sbuf[1] = 'I'; sbuf[2] = 'S'; sbuf[3] = 'O';
+	EXPECT_FALSE(WiaReader::isSupported(sbuf.data(), sbuf.size()));
+	std::array<uint8_t, 4096> zero{};
+	EXPECT_FALSE(WiaReader::isSupported(zero.data(), zero.size()));
+}
+
+// The disc header lives in header 2 and is stored uncompressed, so this passes
+// as soon as the container parses -- before any group decompression works.
+TEST(WiaReaderTest, ReadsDiscHeaderFromRealFile)
+{
+	const char *path = corpusFile();
+	if (!path) GTEST_SKIP() << "RVTH_TEST_RVZ not set";
+
+	RefFilePtr f(new RefFile(path));
+	ASSERT_TRUE(f->isOpen());
+	WiaReader reader(f, 0, 0);
+	ASSERT_TRUE(reader.isOpen());
+
+	// LBA 0 holds the 0x80-byte disc header. Compare the game ID against
+	// what dolphin-tool reports for the same file.
+	std::array<uint8_t, 512> lba0{};
+	ASSERT_EQ(1U, reader.read(lba0.data(), 0, 1));
+
+	std::string cmd = std::string("dolphin-tool header -i \"") + path + "\"";
+	FILE *p = popen(cmd.c_str(), "r");
+	ASSERT_NE(nullptr, p);
+	std::string out;
+	char buf[256];
+	while (fgets(buf, sizeof(buf), p)) out += buf;
+	pclose(p);
+
+	const std::string want_id(reinterpret_cast<const char*>(lba0.data()), 6);
+	EXPECT_NE(std::string::npos, out.find(want_id))
+		<< "reader game ID '" << want_id << "' not in dolphin-tool output:\n" << out;
+}
+
+TEST(WiaReaderTest, LbaLenMatchesIsoSizeFromHeader)
+{
+	const char *path = corpusFile();
+	if (!path) GTEST_SKIP() << "RVTH_TEST_RVZ not set";
+
+	RefFilePtr f(new RefFile(path));
+	ASSERT_TRUE(f->isOpen());
+	WiaReader reader(f, 0, 0);
+	ASSERT_TRUE(reader.isOpen());
+
+	// Logical image sizes vary even for single-layer discs. Read the
+	// expected length directly from the container header.
+	FILE *raw = fopen(path, "rb");
+	ASSERT_NE(nullptr, raw);
+	WiaHeader1_t h1;
+	ASSERT_EQ(1U, fread(&h1, sizeof(h1), 1, raw));
+	fclose(raw);
+	const uint64_t want = be64_to_cpu(h1.iso_file_size);
+
+	const uint64_t bytes = static_cast<uint64_t>(reader.lba_len()) * 512U;
+	EXPECT_EQ(want, bytes);
+}
+
+TEST(WiaReaderTest, WriteIsRejected)
+{
+	const char *path = corpusFile();
+	if (!path) GTEST_SKIP() << "RVTH_TEST_RVZ not set";
+	RefFilePtr f(new RefFile(path));
+	ASSERT_TRUE(f->isOpen());
+	WiaReader reader(f, 0, 0);
+	ASSERT_TRUE(reader.isOpen());
+	std::array<uint8_t, 512> buf{};
+	errno = 0;
+	EXPECT_EQ(0U, reader.write(buf.data(), 0, 1));
+	EXPECT_EQ(EROFS, errno);
+}
+
+// dolphin-tool never produces a WIA+ZSTD file (its CLI rejects the
+// combination outright) or any PURGE-codec file at all (PURGE isn't one of
+// its `-c` choices, so PURGE is deliberately unsupported here -- see
+// WiaDecompressor.hpp), so the matrix has no real file to exercise
+// WiaReader's rejection of these combinations. Build the smallest possible
+// valid-shaped container by hand instead -- zero partition/raw-data/group
+// entries, so none of the entry tables need real (codec-compressed)
+// content -- and confirm each combination is rejected before any of that
+// machinery would even run.
+namespace {
+
+static std::array<uint8_t, SHA1_DIGEST_SIZE> sha1OfBytes(const void *data, size_t size)
+{
+	struct sha1_ctx ctx;
+	std::array<uint8_t, SHA1_DIGEST_SIZE> digest{};
+	sha1_init(&ctx);
+	sha1_update(&ctx, size, static_cast<const uint8_t*>(data));
+	sha1_digest(&ctx, digest.data());
+	return digest;
+}
+
+// A minimal but internally-consistent WIA/RVZ header: no partitions, no raw
+// data, no groups, so Steps 7/7b never touch the container codec at all --
+// isolating the container/codec check itself (WiaReader.cpp, right after
+// the isAvailable() check) from everything downstream of it.
+static std::vector<uint8_t> buildMinimalContainer(bool isRvz, uint32_t codec, uint32_t chunk_size)
+{
+	WiaHeader2_t h2{};
+	h2.disc_type = cpu_to_be32(2);	// Wii
+	h2.compression_type = cpu_to_be32(codec);
+	h2.chunk_size = cpu_to_be32(chunk_size);
+	const uint8_t no_bytes = 0;
+	const auto empty_hash = sha1OfBytes(&no_bytes, 0);
+	static_assert(sizeof(h2.partition_entries_hash) == SHA1_DIGEST_SIZE, "hash size mismatch");
+	memcpy(h2.partition_entries_hash, empty_hash.data(), sizeof(h2.partition_entries_hash));
+
+	WiaHeader1_t h1{};
+	h1.magic = cpu_to_be32(isRvz ? RVZ_MAGIC : WIA_MAGIC);
+	h1.header_2_size = cpu_to_be32(sizeof(h2));
+	const auto h2_hash = sha1OfBytes(&h2, sizeof(h2));
+	static_assert(sizeof(h1.header_2_hash) == SHA1_DIGEST_SIZE, "hash size mismatch");
+	memcpy(h1.header_2_hash, h2_hash.data(), sizeof(h1.header_2_hash));
+	h1.iso_file_size = cpu_to_be64(static_cast<uint64_t>(32768));
+
+	std::vector<uint8_t> buf(sizeof(h1) + sizeof(h2));
+	memcpy(buf.data(), &h1, sizeof(h1));
+	memcpy(buf.data() + sizeof(h1), &h2, sizeof(h2));
+	return buf;
+}
+
+// Writes `bytes` to a scratch file and reports whether WiaReader accepts it.
+static bool tryOpen(const std::string &scratch, const char *name, const std::vector<uint8_t> &bytes)
+{
+	const std::string path = scratch + "/" + name;
+	FILE *f = fopen(path.c_str(), "wb");
+	if (!f) return false;
+	const size_t written = fwrite(bytes.data(), 1, bytes.size(), f);
+	fclose(f);
+	if (written != bytes.size()) {
+		unlink(path.c_str());
+		return false;
+	}
+
+	RefFilePtr rf(new RefFile(path.c_str()));
+	bool ok = false;
+	if (rf->isOpen()) {
+		WiaReader reader(rf, 0, 0);
+		ok = reader.isOpen();
+	}
+	unlink(path.c_str());
+	return ok;
+}
+
+}  // namespace
+
+TEST(WiaReaderTest, RejectsImpossibleContainerCodecCombinations)
+{
+	const char *scratch = getenv("RVTH_TEST_SCRATCH");
+	if (!scratch) GTEST_SKIP() << "RVTH_TEST_SCRATCH not set";
+
+	// ZSTD postdates WIA and only RVZ ever selects it.
+	EXPECT_FALSE(tryOpen(scratch, "reject-wia-zstd.wia",
+		buildMinimalContainer(false, WIA_CODEC_ZSTD, 2097152)))
+		<< "WIA container must reject WIA_CODEC_ZSTD";
+
+	// PURGE is deliberately unsupported everywhere (see
+	// WiaDecompressor.hpp): dolphin-tool cannot produce a PURGE-codec
+	// file, so a decoder for it could never be validated against real or
+	// generatable test material. A WIA file declaring it must be
+	// rejected at construction, not misparsed -- and the same goes for
+	// an RVZ file claiming it, even though PURGE was never valid there
+	// to begin with.
+	EXPECT_FALSE(tryOpen(scratch, "reject-wia-purge.wia",
+		buildMinimalContainer(false, WIA_CODEC_PURGE, 2097152)))
+		<< "WIA container must reject WIA_CODEC_PURGE";
+	EXPECT_FALSE(tryOpen(scratch, "reject-rvz-purge.rvz",
+		buildMinimalContainer(true, WIA_CODEC_PURGE, 2097152)))
+		<< "RVZ container must reject WIA_CODEC_PURGE";
+
+	// The same codecs the other way around, plus NONE on both
+	// containers, must still be accepted -- the checks must not be
+	// overly broad.
+	EXPECT_TRUE(tryOpen(scratch, "accept-rvz-zstd.rvz",
+		buildMinimalContainer(true, WIA_CODEC_ZSTD, 2097152)));
+	EXPECT_TRUE(tryOpen(scratch, "accept-wia-none.wia",
+		buildMinimalContainer(false, WIA_CODEC_NONE, 2097152)));
+	EXPECT_TRUE(tryOpen(scratch, "accept-rvz-none.rvz",
+		buildMinimalContainer(true, WIA_CODEC_NONE, 32768)));
+}
+
+}  // namespace
 
 /** WiaPartitionRebuilder tests **/
 

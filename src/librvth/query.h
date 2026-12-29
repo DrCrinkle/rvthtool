@@ -120,8 +120,8 @@ typedef void (*RvtH_DeviceCallback)(RvtH_ListenForDevices *listener,
 /**
  * Listen for new and/or removed devices.
  *
- * NOTE: The callback function may be called from a separate thread.
- * It must handle GUI dispatch in a thread-safe manner.
+ * The callback may run on a separate thread before this function returns.
+ * Initialize userdata first and dispatch GUI work asynchronously.
  *
  * @param callback Callback function
  * @param userdata User data
@@ -131,7 +131,11 @@ RvtH_ListenForDevices *rvth_listen_for_devices(RvtH_DeviceCallback callback, voi
 
 /**
  * Stop listening for new and/or removed devices.
- * @param listener RvtH_ListenForDevices
+ * The owner calls this once. It waits for any in-flight callback and releases
+ * the listener; userdata must remain valid until this call returns.
+ * A call from the listener's own callback only requests shutdown; the owner
+ * must still call this function to release the listener.
+ * @param listener Listener handle, or NULL.
  */
 void rvth_listener_stop(RvtH_ListenForDevices *listener);
 

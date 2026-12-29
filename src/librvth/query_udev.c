@@ -12,7 +12,6 @@
 // TODO: stdboolx.h
 #include "../libwiicrypto/common.h"
 
-#include <assert.h>
 #include <errno.h>
 #include <poll.h>
 #include <stdlib.h>
@@ -22,6 +21,7 @@
 #include <libudev.h>
 
 #ifdef HAVE_PTHREADS
+#  include <fcntl.h>
 #  include <pthread.h>
 #endif /* HAVE_PTHREADS */
 
@@ -250,6 +250,7 @@ RvtH_QueryEntry *rvth_query_devices(int *pErr)
 		} else {
 			// Add an entry to the current list.
 			list_tail->next = entry;
+			list_tail = entry;
 		}
 
 		// Next device.
@@ -401,8 +402,23 @@ struct _RvtH_ListenForDevices {
 	int fd;
 
 	pthread_t thread_id;
-	bool stop;
+	int wake[2];
 };
+
+// A callback can request shutdown before pthread_create() has even returned.
+// Only the owner joins the thread and releases the handle.
+static _Thread_local RvtH_ListenForDevices *active_listener;
+
+static void rvth_listener_free(RvtH_ListenForDevices *listener)
+{
+	if (listener->mon)
+		udev_monitor_unref(listener->mon);
+	if (listener->udev)
+		udev_unref(listener->udev);
+	close(listener->wake[0]);
+	close(listener->wake[1]);
+	free(listener);
+}
 
 /**
  * Main function for the udev thread.
@@ -411,24 +427,19 @@ struct _RvtH_ListenForDevices {
 static void *rvth_listener_thread(void *listener_arg)
 {
 	RvtH_ListenForDevices *const listener = (RvtH_ListenForDevices*)listener_arg;
-	const int fd = listener->fd;
+	struct pollfd pfds[] = {
+		{listener->fd, POLLIN, 0},
+		{listener->wake[0], POLLIN, 0},
+	};
 
-	// pollfd
-	struct pollfd pfds[1] = {{fd, POLLIN, 0}};
-
-	while (!listener->stop) {
-		// FIXME: Improve error handling.
-		int ret = poll(pfds, 1, 500);
-		if (ret <= 0) {
-			// No events, or an error occurred.
-			// TODO: Improve error handling.
+	active_listener = listener;
+	for (;;) {
+		const int ret = poll(pfds, 2, -1);
+		if (ret < 0 && errno == EINTR)
 			continue;
-		}
-
-		if (!(pfds[0].revents & POLLIN)) {
-			// No incoming data...
-			continue;
-		}
+		// Stop takes priority even when both descriptors are ready.
+		if (ret < 0 || pfds[1].revents || !(pfds[0].revents & POLLIN))
+			break;
 
 		struct udev_device *const dev = udev_monitor_receive_device(listener->mon);
 		if (!dev) {
@@ -437,33 +448,23 @@ static void *rvth_listener_thread(void *listener_arg)
 
 		// Check if this is "add" or "remove".
 		const char *action = udev_device_get_action(dev);
-		if (!action) {
-			continue;
-		}
-
-		if (!strcmp(action, "add")) {
-			// Device added.
+		if (action && !strcmp(action, "add")) {
 			RvtH_QueryEntry *const entry = rvth_parse_udev_device(dev, NULL);
 			if (entry) {
 				listener->callback(listener, entry, RVTH_LISTEN_CONNECTED, listener->userdata);
 				rvth_query_free(entry);
 			}
-		} else if (!strcmp(action, "remove")) {
-			// Deivce removed.
-			// NOTE: Can't get the correct parent USB device for
-			// the block device on removal. The caller will have
-			// to verify if this device node is in its list.
-			// TODO: Monitor USB devices too?
-			RvtH_QueryEntry *const entry = calloc(1, sizeof(*entry));
-			if (entry) {
-				entry->device_name = udev_device_get_devnode(dev);
-				listener->callback(listener, entry, RVTH_LISTEN_DISCONNECTED, listener->userdata);
-				free(entry);
-			}
+		} else if (action && !strcmp(action, "remove")) {
+			// The USB parent is gone. The caller matches the borrowed node name.
+			RvtH_QueryEntry entry = {0};
+			entry.device_name = udev_device_get_devnode(dev);
+			if (entry.device_name)
+				listener->callback(listener, &entry, RVTH_LISTEN_DISCONNECTED, listener->userdata);
 		}
+		udev_device_unref(dev);
 	}
 
-	// TODO
+	active_listener = NULL;
 	return NULL;
 }
 
@@ -475,58 +476,40 @@ static void *rvth_listener_thread(void *listener_arg)
  */
 RvtH_ListenForDevices *rvth_listen_for_devices(RvtH_DeviceCallback callback, void *userdata)
 {
-	int ret;
-
-	assert(callback != NULL);
-	if (!callback) {
-		// No point in listening with no callback.
+	if (!callback)
 		return NULL;
-	}
 
-	RvtH_ListenForDevices *const listener = calloc(1, sizeof(RvtH_ListenForDevices));
-	if (!listener) {
+	RvtH_ListenForDevices *const listener = calloc(1, sizeof(*listener));
+	if (!listener)
+		return NULL;
+	if (pipe2(listener->wake, O_CLOEXEC | O_NONBLOCK) < 0) {
+		free(listener);
 		return NULL;
 	}
 
 	listener->udev = udev_new();
-	if (!listener->udev) {
-		free(listener);
-		return NULL;
-	}
+	if (!listener->udev)
+		goto fail;
 
-	// udev monitor doesn't allow us to filter on specific USB IDs.
-	// We'll filter on block devices.
+	// udev cannot filter on specific USB IDs. Filter on block devices.
 	listener->mon = udev_monitor_new_from_netlink(listener->udev, "udev");
-	if (!listener->mon) {
-		udev_unref(listener->udev);
-		free(listener);
-		return NULL;
-	}
-
-	udev_monitor_filter_add_match_subsystem_devtype(listener->mon, "block", NULL);
-	udev_monitor_enable_receiving(listener->mon);
+	if (!listener->mon ||
+	    udev_monitor_filter_add_match_subsystem_devtype(listener->mon, "block", NULL) < 0 ||
+	    udev_monitor_enable_receiving(listener->mon) < 0)
+		goto fail;
 	listener->fd = udev_monitor_get_fd(listener->mon);
-	if (listener->fd < 0) {
-		udev_monitor_unref(listener->mon);
-		udev_unref(listener->udev);
-		free(listener);
-		return NULL;
-	}
+	if (listener->fd < 0)
+		goto fail;
 
-	// udev is set up. Create the thread.
-	ret = pthread_create(&listener->thread_id, NULL, rvth_listener_thread, listener);
-	if (ret != 0) {
-		// Error creating the thread.
-		udev_monitor_unref(listener->mon);
-		udev_unref(listener->udev);
-		free(listener);
-		return NULL;
-	}
-
-	// Thread is listening.
 	listener->callback = callback;
 	listener->userdata = userdata;
+	if (pthread_create(&listener->thread_id, NULL, rvth_listener_thread, listener) != 0)
+		goto fail;
 	return listener;
+
+fail:
+	rvth_listener_free(listener);
+	return NULL;
 }
 
 /**
@@ -535,8 +518,17 @@ RvtH_ListenForDevices *rvth_listen_for_devices(RvtH_DeviceCallback callback, voi
  */
 void rvth_listener_stop(RvtH_ListenForDevices *listener)
 {
-	// TODO: Kill the thread?
-	listener->stop = true;
+	if (!listener)
+		return;
+
+	// Leave the byte in the pipe: even a stop before the first poll is sticky.
+	// EAGAIN means it is already readable. Both ends stay open until join.
+	while (write(listener->wake[1], "x", 1) < 0 && errno == EINTR) { }
+	if (active_listener == listener)
+		return;
+
+	if (pthread_join(listener->thread_id, NULL) == 0)
+		rvth_listener_free(listener);
 }
 #else /* !HAVE_PTHREADS */
 

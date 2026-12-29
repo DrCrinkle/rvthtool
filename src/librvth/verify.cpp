@@ -132,6 +132,11 @@ int RvtH::verifyWiiPartitions(unsigned int bank,
 		}
 	}
 
+	if (bank >= bankCount()) {
+		errno = ERANGE;
+		return -ERANGE;
+	}
+
 	// Make sure this is a Wii disc.
 	RvtH_BankEntry *const entry = &d_ptr->entries[bank];
 	switch (entry->type) {
@@ -169,10 +174,12 @@ int RvtH::verifyWiiPartitions(unsigned int bank,
 
 	// Make sure the partition table is loaded.
 	ret = rvth_ptbl_load(entry);
-	if (ret != 0 || entry->pt_count == 0 || !entry->ptbl) {
-		// Unable to load the partition table.
-		errno = -ret;
+	if (ret != 0) {
 		return ret;
+	}
+	if (entry->pt_count == 0 || !entry->ptbl) {
+		// Loading an empty table succeeds, but there is nothing to verify.
+		return RVTH_ERROR_PARTITION_TABLE_CORRUPTED;
 	}
 
 	// Callback state.

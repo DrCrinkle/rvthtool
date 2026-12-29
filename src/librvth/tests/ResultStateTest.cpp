@@ -83,6 +83,18 @@ TEST_F(ResultStateTest, MissingMappedHeaderFailsAfterReaderInitialization)
 	expectClosed();
 }
 
+TEST_F(ResultStateTest, VerifyChecksBankIndexBeforeLookingUpType)
+{
+	ASSERT_NO_FATAL_FAILURE(writeImage(std::vector<uint8_t>(LBA_SIZE)));
+	int err = 0;
+	RvtH image(path, &err);
+	ASSERT_EQ(0, err);
+	ASSERT_TRUE(image.isOpen());
+	ASSERT_EQ(1U, image.bankCount());
+	EXPECT_EQ(RVTH_ERROR_BANK_UNKNOWN, image.verifyWiiPartitions(0));
+	EXPECT_EQ(-ERANGE, image.verifyWiiPartitions(image.bankCount()));
+}
+
 TEST_F(ResultStateTest, DeleteCommandsRequireBothOperandsAfterOptions)
 {
 	ASSERT_NO_FATAL_FAILURE(writeImage(std::vector<uint8_t>(LBA_SIZE)));
@@ -104,6 +116,37 @@ TEST_F(ResultStateTest, InvalidBankDoesNotDispatch)
 	for (const char *bank : {"0", "", "1x", "4294967297", "-18446744073709551615"}) {
 		EXPECT_EXIT(execl(RVTHTOOL_EXE, "rvthtool", "--", "verify", path, bank, (char*)nullptr),
 			::testing::ExitedWithCode(EXIT_FAILURE), "Invalid bank number");
+	}
+}
+
+TEST(VerificationResult, OnlyACompletedScanWithNoErrorsIsClean)
+{
+	RvtH::WiiErrorCount_t counts{};
+	EXPECT_EQ(0, verify_result(0, counts).exit_code);
+	for (unsigned int &count : counts.errs) {
+		count = 1;
+		EXPECT_EQ(2, verify_result(0, counts).exit_code);
+		count = 0;
+	}
+
+	// Even a sum larger than an unsigned int must not wrap to clean.
+	counts.h0 = UINT_MAX;
+	counts.h4 = 1;
+	const VerifyResult mismatch = verify_result(0, counts);
+	EXPECT_EQ(1ULL + UINT_MAX, mismatch.total_errors);
+	EXPECT_EQ(2, mismatch.exit_code);
+	EXPECT_EQ(1, verify_result(-EIO, counts).exit_code);
+	EXPECT_EQ(1, verify_result(RVTH_ERROR_BANK_UNKNOWN, counts).exit_code);
+}
+
+TEST_F(ResultStateTest, UnsupportedImageFailsVerification)
+{
+	ASSERT_NO_FATAL_FAILURE(writeImage(std::vector<uint8_t>(LBA_SIZE)));
+	// The explicit last bank and implicit single bank must both reach the scan.
+	const char *banks[] = {"1", nullptr};
+	for (const char *bank : banks) {
+		EXPECT_EXIT(execl(RVTHTOOL_EXE, "rvthtool", "verify", path, bank, (char*)nullptr),
+			::testing::ExitedWithCode(EXIT_FAILURE), "Bank status is unknown");
 	}
 }
 

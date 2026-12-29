@@ -16,6 +16,7 @@
 
 // C++ includes
 #include <array>
+#include <vector>
 using std::array;
 
 // Qt includes.
@@ -40,6 +41,18 @@ private:
 
 public:
 	RvtH *rvth;
+	std::vector<RvtH_BankEntry> entries;
+
+	// Called only on open or after the writer has stopped. Views may repaint
+	// during a copy; they must never follow pointers into worker-owned state.
+	void refreshBank(unsigned int bank)
+	{
+		auto &entry = entries[bank];
+		entry = *rvth->bankEntry(bank);
+		entry.reader = nullptr;
+		entry.ptbl = nullptr;
+		entry.pt_count = 0;
+	}
 
 	// Style variables.
 	struct style_t {
@@ -202,7 +215,7 @@ RvtHModel::IconID RvtHModelPrivate::iconIDForBank(unsigned int bank) const
 		return RvtHModel::ICON_MAX;
 	}
 
-	const RvtH_BankEntry *entry = rvth->bankEntry(bank);
+	const RvtH_BankEntry *entry = q_ptr->bankEntry(bank);
 	assert(entry != nullptr);
 	if (!entry) {
 		// No bank entry here...
@@ -314,10 +327,7 @@ int RvtHModel::rowCount(const QModelIndex& parent) const
 {
 	Q_UNUSED(parent);
 	Q_D(const RvtHModel);
-	if (d->rvth) {
-		return d->rvth->bankCount();
-	}
-	return 0;
+	return static_cast<int>(d->entries.size());
 }
 
 int RvtHModel::columnCount(const QModelIndex& parent) const
@@ -328,6 +338,12 @@ int RvtHModel::columnCount(const QModelIndex& parent) const
 		return COL_MAX;
 	}
 	return 0;
+}
+
+const RvtH_BankEntry *RvtHModel::bankEntry(unsigned int bank) const
+{
+	Q_D(const RvtHModel);
+	return (bank < d->entries.size()) ? &d->entries[bank] : nullptr;
 }
 
 QVariant RvtHModel::data(const QModelIndex& index, int role) const
@@ -342,7 +358,7 @@ QVariant RvtHModel::data(const QModelIndex& index, int role) const
 
 	// Get the bank entry.
 	const unsigned int bank = static_cast<unsigned int>(index.row());
-	const RvtH_BankEntry *const entry = d->rvth->bankEntry(bank);
+	const RvtH_BankEntry *const entry = bankEntry(bank);
 	if (!entry) {
 		// No entry...
 		return {};
@@ -578,6 +594,7 @@ void RvtHModel::setRvtH(RvtH *rvth)
 		}
 
 		d->rvth = nullptr;
+		d->entries.clear();
 
 		// Done removing rows.
 		if (bankCount > 0) {
@@ -593,6 +610,10 @@ void RvtHModel::setRvtH(RvtH *rvth)
 		}
 
 		d->rvth = rvth;
+		d->entries.resize(bankCount);
+		for (unsigned int i = 0; i < d->entries.size(); i++) {
+			d->refreshBank(i);
+		}
 
 		// Done adding rows.
 		if (bankCount > 0) {
@@ -656,6 +677,9 @@ void RvtHModel::forceBankUpdate(unsigned int bank)
 	// Force update this bank and the next bank,
 	// in case the bank was previously DL.
 	const unsigned int bank2 = (bank == bankCount-1 ? bank : bank+1);
+	for (unsigned int i = bank; i <= bank2; i++) {
+		d->refreshBank(i);
+	}
 	QModelIndex idxStart = index(bank, 0);
 	QModelIndex idxEnd = index(bank2, COL_MAX-1);
 	emit dataChanged(idxStart, idxEnd);

@@ -1,6 +1,17 @@
 # Changes
 
-## v2.1 (released ????/??/??)
+## v2.1 (unreleased)
+
+* Read WIA and RVZ disc images in the CLI and Qt frontend.
+* Preserve existing output files if extraction fails or is cancelled.
+  Reject attempts to extract an image onto itself.
+* Fix sparse CISO reads and report incomplete transfers as errors.
+* Publish bank metadata only after a successful transfer. Report unknown
+  sizes for deleted Wii images instead of guessing the layer count.
+* `rvthtool verify` now exits with 0 for a clean scan, 1 for an operational
+  failure, or 2 for a completed scan with integrity mismatches.
+* Reduce redundant Qt progress updates and Linux device read-ahead during
+  bank discovery. Fix device list updates on reconnect.
 
 ## v2.0.1 - Windows UI Bugfix (released 2025/06/17)
 

@@ -24,6 +24,42 @@
 #include <cerrno>
 #include <cstring>
 
+#ifdef __linux__
+#  include <fcntl.h>
+#  include <sys/stat.h>
+
+// Bank headers are far apart. Suppress block-device readahead while probing,
+// then restore it for transfers using the same open file description.
+class ScopedBankReadAdvice
+{
+public:
+	explicit ScopedBankReadAdvice(const RefFile &file)
+	{
+		const int savedErrno = errno;
+		const int fd = fileno(file.m_file);
+		struct stat sb;
+		if (fd >= 0 && fstat(fd, &sb) == 0 && S_ISBLK(sb.st_mode) &&
+		    posix_fadvise(fd, 0, 0, POSIX_FADV_RANDOM) == 0) {
+			m_fd = fd;
+		}
+		errno = savedErrno;
+	}
+
+	~ScopedBankReadAdvice()
+	{
+		if (m_fd >= 0) {
+			const int savedErrno = errno;
+			posix_fadvise(m_fd, 0, 0, POSIX_FADV_NORMAL);
+			errno = savedErrno;
+		}
+	}
+
+private:
+	DISABLE_COPY(ScopedBankReadAdvice)
+	int m_fd = -1;
+};
+#endif
+
 RvtHPrivate::RvtHPrivate(RvtH *q)
 	: q_ptr(q)
 	, imageType(RVTH_ImageType_Unknown)
@@ -130,9 +166,6 @@ bool RvtHPrivate::findNextSparseRun(const uint8_t *buf, unsigned int buf_size,
 int RvtHPrivate::openGcm(const RefFilePtr &f_img)
 {
 	RvtH_BankEntry *entry;
-	int ret = 0;	// errno or RvtH_Errors
-	int err = 0;	// errno setting
-
 	Reader *reader = nullptr;
 	off64_t len;
 	uint8_t type;
@@ -143,49 +176,26 @@ int RvtHPrivate::openGcm(const RefFilePtr &f_img)
 		uint8_t sbuf[LBA_SIZE];
 	} discHeader;
 
-	// Get the file length.
-	// FIXME: This is obtained in rvth_open().
-	// Pass it as a parameter?
-	ret = f_img->seeko(0, SEEK_END);
-	if (ret != 0) {
-		// Seek error.
-		err = errno;
-		if (err == 0) {
-			err = EIO;
-		}
-		ret = -err;
+	// Get the file length and rewind for reader detection.
+	errno = 0;
+	if (f_img->seeko(0, SEEK_END) != 0) {
 		goto fail;
 	}
 	len = f_img->tello();
-
-	// Rewind back to the beginning of the file.
-	ret = f_img->seeko(0, SEEK_SET);
-	if (ret != 0) {
-		// Seek error.
-		err = errno;
-		if (err == 0) {
-			err = EIO;
-		}
-		ret = -err;
+	if (len < 0 || f_img->seeko(0, SEEK_SET) != 0) {
 		goto fail;
 	}
 
-	// Initialize the disc image reader.
-	// We need to do this before anything else in order to
-	// handle CISO and WBFS images.
+	// A format-specific reader may fail initialization after allocation.
+	errno = 0;
 	reader = Reader::open(f_img, 0, BYTES_TO_LBA(len));
-	if (!reader) {
-		// Unable to open the reader.
+	if (!reader || !reader->isOpen()) {
 		goto fail;
 	}
 
-	// Read the GCN disc header.
-	// NOTE: Since this is a standalone disc image, we'll just
-	// read the header directly.
-	ret = reader->read(discHeader.sbuf, 0, 1);
-	if (ret < 0) {
-		// Error...
-		err = -ret;
+	// Reader::read() returns a sector count, not a negative error code.
+	errno = 0;
+	if (reader->lba_len() == 0 || reader->read(discHeader.sbuf, 0, 1) != 1) {
 		goto fail;
 	}
 
@@ -243,13 +253,12 @@ int RvtHPrivate::openGcm(const RefFilePtr &f_img)
 	return RVTH_ERROR_SUCCESS;
 
 fail:
-	// Failed to open the disc image.
+	// Preserve the first error across cleanup, including EOF without errno.
+	const int err = errno ? errno : EIO;
 	delete reader;
 	file.reset();
-	if (err != 0) {
-		errno = err;
-	}
-	return ret;
+	errno = err;
+	return -err;
 }
 
 /**
@@ -348,6 +357,10 @@ int RvtHPrivate::openHDD(const RefFilePtr &f_img)
 	off64_t addr;
 	size_t size;
 
+#ifdef __linux__
+	const ScopedBankReadAdvice advice(*f_img);
+#endif
+
 	// Check the bank table header.
 	nhcdHeader.reset(new NHCD_BankTable_Header);
 	size = f_img->seekoAndRead(LBA_TO_BYTES(NHCD_BANKTABLE_ADDRESS_LBA), SEEK_SET,
@@ -441,13 +454,6 @@ int RvtHPrivate::openHDD(const RefFilePtr &f_img)
 		uint32_t lba_start = 0, lba_len = 0;
 		uint8_t type = RVTH_BankType_Unknown;
 
-		if (i > 0 && (rvth_entry-1)->type == RVTH_BankType_Wii_DL) {
-			// Second bank for a dual-layer Wii image.
-			rvth_entry->type = RVTH_BankType_Wii_DL_Bank2;
-			rvth_entry->timestamp = -1;
-			continue;
-		}
-
 		ret = f_img->seeko(addr, SEEK_SET);
 		if (ret != 0) {
 			// Seek error.
@@ -494,6 +500,21 @@ int RvtHPrivate::openHDD(const RefFilePtr &f_img)
 				break;
 		}
 
+		// Read both NHCD rows before claiming a second bank. A partition
+		// crossing the slot boundary is evidence of a deleted DL image,
+		// but never takes precedence over an indexed neighbor.
+		if (i > 0 && !(i == 1 && bankCount > NHCD_BANK_COUNT)) {
+			RvtH_BankEntry &prev = entries[i-1];
+			const bool inferredDL = prev.extent_unknown && prev.lba_len > NHCD_BANK_SIZE_LBA;
+			if (type == RVTH_BankType_Empty && (prev.type == RVTH_BankType_Wii_DL || inferredDL)) {
+				prev.type = RVTH_BankType_Wii_DL;
+				rvth_entry->type = RVTH_BankType_Wii_DL_Bank2;
+				rvth_entry->lba_start = NHCD_BANK_START_LBA(i, bankCount);
+				rvth_entry->timestamp = -1;
+				continue;
+			}
+		}
+
 		// For valid types, use the listed LBAs if they're non-zero.
 		if (type >= RVTH_BankType_GCN) {
 			lba_start = be32_to_cpu(nhcd_entry.lba_start);
@@ -532,6 +553,7 @@ fail:
  */
 int RvtHPrivate::makeWritable(void)
 {
+	if (isHDD() && nhcdStatus != NHCD_STATUS_OK) return RVTH_ERROR_NHCD_TABLE_MAGIC;
 	if (file->isWritable()) {
 		// RVT-H is already writable.
 		return 0;
@@ -563,7 +585,7 @@ int RvtHPrivate::makeWritable(void)
  * @param pTimestamp	[out,opt] Timestamp written to the bank entry.
  * @return Error code. (If negative, POSIX error; otherwise, see RvtH_Errors.)
  */
-int RvtHPrivate::writeBankEntry(unsigned int bank, time_t *pTimestamp)
+int RvtHPrivate::writeBankEntry(unsigned int bank, time_t *pTimestamp, const RvtH_BankEntry *pending)
 {
 	if (!isHDD()) {
 		// Standalone disc image. No bank table.
@@ -588,7 +610,7 @@ int RvtHPrivate::writeBankEntry(unsigned int bank, time_t *pTimestamp)
 
 	// If the bank entry is deleted, then it should be
 	// all zeroes, so skip all of this.
-	RvtH_BankEntry *const rvth_entry = &entries[bank];
+	const RvtH_BankEntry *const rvth_entry = pending ? pending : &entries[bank];
 	if (!rvth_entry->is_deleted) {
 		// Bank entry is not deleted.
 		// Construct the NHCD bank entry.
@@ -648,15 +670,15 @@ int RvtHPrivate::writeBankEntry(unsigned int bank, time_t *pTimestamp)
 		}
 		return -errno;
 	}
-	size_t size = file->write(&nhcd_entry, 1, sizeof(nhcd_entry));
-	if (size != sizeof(nhcd_entry)) {
-		// Write error.
-		if (errno == 0) {
-			errno = EIO;
-		}
-		return -errno;
+	errno = 0;
+	const size_t size = file->write(&nhcd_entry, 1, sizeof(nhcd_entry));
+	ret = size == sizeof(nhcd_entry) ? file->flush() : (errno ? -errno : -EIO);
+	if (ret != 0) {
+		// A failed barrier cannot tell whether a new active row reached disk.
+		// A retry must not treat it as a reusable deleted slot.
+		entries[bank].type = RVTH_BankType_Unknown;
+		entries[bank].is_deleted = false;
+		nhcdStatus = NHCD_STATUS_UNKNOWN;
 	}
-
-	// Bank entry written successfully.
-	return 0;
+	return ret;
 }

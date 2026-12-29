@@ -15,8 +15,12 @@
 #include <cassert>
 #include <cerrno>
 
+#include <atomic>
+
 // Qt includes.
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QFileInfo>
+#include <QtCore/QThread>
 
 /** WorkerObjectPrivate **/
 
@@ -47,9 +51,13 @@ public:
 	unsigned int flags;
 	int recryption_key;
 
-	// Cancel the current process.
-	// TODO: Mutex?
-	bool cancel;
+	// Set directly from the GUI even while the worker is blocking in librvth.
+	std::atomic_bool cancel;
+
+	// Worker-thread only. Limit presentation, not copy or cancellation checkpoints.
+	QElapsedTimer lastUpdate;
+	RvtH_Progress_Type lastType = RVTH_PROGRESS_UNKNOWN;
+	uint32_t lastLba = 0;
 
 public:
 	/**
@@ -73,6 +81,19 @@ bool WorkerObjectPrivate::progress_callback(const RvtH_Progress_State *state, vo
 {
 	WorkerObjectPrivate *const d = static_cast<WorkerObjectPrivate*>(userdata);
 	WorkerObject *const q = d->q_ptr;
+
+	// Always show phase boundaries. Between them, report every 5% or 100 ms,
+	// whichever comes first, before doing any formatting or queuing GUI work.
+	if (state->type == d->lastType && state->lba_processed > d->lastLba &&
+	    state->lba_processed < state->lba_total &&
+	    (state->lba_processed - d->lastLba) * 20ULL < state->lba_total &&
+	    d->lastUpdate.isValid() && d->lastUpdate.elapsed() < 100)
+	{
+		return !d->cancel.load();
+	}
+	d->lastType = state->type;
+	d->lastLba = state->lba_processed;
+	d->lastUpdate.start();
 
 	// TODO: Don't show the bank number if the source image is a standalone disc image.
 	static constexpr uint32_t MEGABYTE = (1048576U / LBA_SIZE);
@@ -127,7 +148,7 @@ bool WorkerObjectPrivate::progress_callback(const RvtH_Progress_State *state, vo
 
 	// Return `true` to continue.
 	// If `cancel` is set, return `false` to cancel.
-	return !d->cancel;
+	return !d->cancel.load();
 }
 
 /** WorkerObject **/
@@ -136,6 +157,21 @@ WorkerObject::WorkerObject(QObject *parent)
 	: super(parent)
 	, d_ptr(new WorkerObjectPrivate(this))
 { }
+
+WorkerObject::~WorkerObject()
+{
+	delete d_ptr;
+}
+
+void WorkerObject::start(QThread *thread, Operation operation)
+{
+	moveToThread(thread);
+	connect(thread, &QThread::started, this, operation == Operation::Import
+		? &WorkerObject::doImport : &WorkerObject::doExtract);
+	// Deferred deletion must be registered before the thread exits.
+	connect(thread, &QThread::finished, this, &QObject::deleteLater);
+	thread->start();
+}
 
 /** Properties **/
 
@@ -252,7 +288,7 @@ void WorkerObject::setFlags(unsigned int flags)
 void WorkerObject::cancel(void)
 {
 	Q_D(WorkerObject);
-	d->cancel = true;
+	d->cancel.store(true);
 }
 
 /**
@@ -289,7 +325,10 @@ void WorkerObject::doExtract(void)
 		return;
 	}
 
-	d->cancel = false;
+	if (d->cancel.load()) {
+		emit finished(tr("Extraction operation cancelled."), -ECANCELED);
+		return;
+	}
 #ifdef _WIN32
 	int ret = d->rvth->extract(d->bank,
 		reinterpret_cast<const wchar_t*>(d->gcmFilename.utf16()),
@@ -344,7 +383,10 @@ void WorkerObject::doImport(void)
 		return;
 	}
 
-	d->cancel = false;
+	if (d->cancel.load()) {
+		emit finished(tr("Import operation cancelled."), -ECANCELED);
+		return;
+	}
 #ifdef _WIN32
 	int ret = d->rvth->import(d->bank,
 		reinterpret_cast<const wchar_t*>(d->gcmFilename.utf16()),

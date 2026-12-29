@@ -25,6 +25,21 @@ ELSEIF((UNIX AND NOT APPLE) AND ENABLE_UDEV)
 	ENDIF(UDEV_FOUND)
 ENDIF()
 
+# Compression libraries for WIA/RVZ. All optional: a missing codec rejects
+# only the images that need it, and never breaks the build.
+FIND_PACKAGE(ZSTD)
+IF(ZSTD_FOUND)
+	SET(HAVE_ZSTD 1)
+ENDIF(ZSTD_FOUND)
+FIND_PACKAGE(BZip2)
+IF(BZIP2_FOUND)
+	SET(HAVE_BZIP2 1)
+ENDIF(BZIP2_FOUND)
+FIND_PACKAGE(LibLZMA)
+IF(LIBLZMA_FOUND)
+	SET(HAVE_LZMA 1)
+ENDIF(LIBLZMA_FOUND)
+
 # Write the config.h file.
 CONFIGURE_FILE("${CMAKE_CURRENT_SOURCE_DIR}/config.librvth.h.in" "${CMAKE_CURRENT_BINARY_DIR}/config.librvth.h")
 
@@ -50,6 +65,10 @@ SET(librvth_SRCS
 	reader/PlainReader.cpp
 	reader/CisoReader.cpp
 	reader/WbfsReader.cpp
+	reader/WiaDecompressor.cpp
+	reader/WiaJunk.cpp
+	reader/WiaPartitionRebuilder.cpp
+	reader/WiaReader.cpp
 	)
 # Headers.
 SET(librvth_H
@@ -71,6 +90,11 @@ SET(librvth_H
 	reader/CisoReader.hpp
 	reader/libwbfs.h
 	reader/WbfsReader.hpp
+	reader/wia_structs.h
+	reader/WiaDecompressor.hpp
+	reader/WiaJunk.hpp
+	reader/WiaPartitionRebuilder.hpp
+	reader/WiaReader.hpp
 	)
 
 IF(WIN32)
@@ -125,6 +149,20 @@ IF(HAVE_NETTLE)
 	TARGET_INCLUDE_DIRECTORIES(rvth PRIVATE ${NETTLE_INCLUDE_DIRS})
 	TARGET_LINK_LIBRARIES(rvth PRIVATE ${NETTLE_LIBRARIES})
 ENDIF(HAVE_NETTLE)
+
+# Compression libraries for WIA/RVZ.
+IF(HAVE_ZSTD)
+	TARGET_INCLUDE_DIRECTORIES(rvth PRIVATE ${ZSTD_INCLUDE_DIRS})
+	TARGET_LINK_LIBRARIES(rvth PRIVATE ${ZSTD_LIBRARIES})
+ENDIF(HAVE_ZSTD)
+IF(HAVE_BZIP2)
+	TARGET_INCLUDE_DIRECTORIES(rvth PRIVATE ${BZIP2_INCLUDE_DIRS})
+	TARGET_LINK_LIBRARIES(rvth PRIVATE ${BZIP2_LIBRARIES})
+ENDIF(HAVE_BZIP2)
+IF(HAVE_LZMA)
+	TARGET_INCLUDE_DIRECTORIES(rvth PRIVATE ${LIBLZMA_INCLUDE_DIRS})
+	TARGET_LINK_LIBRARIES(rvth PRIVATE ${LIBLZMA_LIBRARIES})
+ENDIF(HAVE_LZMA)
 
 # Device query library
 IF(WIN32)

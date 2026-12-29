@@ -86,9 +86,49 @@ RefFile::RefFile(const TCHAR *filename, bool create)
 
 RefFile::~RefFile()
 {
-	if (m_file) {
-		fclose(m_file);
+	close();
+}
+
+int RefFile::close(void)
+{
+	if (!m_file) return 0;
+	FILE *f = m_file;
+	m_file = nullptr;
+	m_isWritable = false;
+	return fclose(f) == 0 ? 0 : (errno ? -errno : -EIO);
+}
+
+static int compareStreams(FILE *a, FILE *b)
+{
+#ifdef _WIN32
+	HANDLE ha = (HANDLE)_get_osfhandle(_fileno(a));
+	HANDLE hb = (HANDLE)_get_osfhandle(_fileno(b));
+	BY_HANDLE_FILE_INFORMATION x, y;
+	if (GetFileInformationByHandle(ha, &x) && GetFileInformationByHandle(hb, &y)) {
+		return x.dwVolumeSerialNumber == y.dwVolumeSerialNumber &&
+			x.nFileIndexHigh == y.nFileIndexHigh && x.nFileIndexLow == y.nFileIndexLow ? 0 : -EIO;
 	}
+	STORAGE_DEVICE_NUMBER da, db;
+	DWORD n;
+	if (!DeviceIoControl(ha, IOCTL_STORAGE_GET_DEVICE_NUMBER, nullptr, 0, &da, sizeof(da), &n, nullptr) ||
+	    !DeviceIoControl(hb, IOCTL_STORAGE_GET_DEVICE_NUMBER, nullptr, 0, &db, sizeof(db), &n, nullptr)) return -EIO;
+	return da.DeviceType == db.DeviceType && da.DeviceNumber == db.DeviceNumber &&
+		da.PartitionNumber == db.PartitionNumber ? 0 : -EIO;
+#else
+	struct stat x, y;
+	if (fstat(fileno(a), &x) || fstat(fileno(b), &y)) return -errno;
+	return x.st_dev == y.st_dev && x.st_ino == y.st_ino && x.st_rdev == y.st_rdev ? 0 : -EIO;
+#endif
+}
+
+int RefFile::checkIdentity(const TCHAR *path) const
+{
+	if (!m_file) return -EBADF;
+	FILE *current = _tfopen(path, _T("rb"));
+	if (!current) return errno ? -errno : -EIO;
+	const int ret = compareStreams(m_file, current);
+	fclose(current);
+	return ret;
 }
 
 /**
@@ -106,35 +146,22 @@ int RefFile::makeWritable(void)
 		return -EBADF;
 	}
 
-	// Get the current position.
-	off64_t pos = ftello(m_file);
-
-	// Close and reopen the file as writable.
-	// TODO: Potential race condition...
-	int ret = 0;
-	fclose(m_file);
-	m_file = nullptr;
-
-	// NOTE: O_SYNC breaks recryption somehow. (EREMOTEIO, error 121)
-	// We'll just call flush() every so often instead.
-	m_file = _tfopen(m_filename.c_str(), _T("rb+"));
-
-	if (m_file) {
-		// File reopened as writable.
-		m_isWritable = true;
-	} else {
-		// Could not reopen as writable.
-		ret = -errno;
-		// Reopen as read-only.
-		m_file = _tfopen(m_filename.c_str(), _T("rb"));
-		assert(m_file != nullptr);
-		// FIXME: If it's NULL, something's wrong...
+	// Keep the original stream until the replacement has been checked.
+	const off64_t pos = ftello(m_file);
+	if (pos < 0) return errno ? -errno : -EIO;
+	FILE *next = _tfopen(m_filename.c_str(), _T("rb+"));
+	if (!next) return errno ? -errno : -EIO;
+	int ret = compareStreams(m_file, next);
+	if (ret == 0 && fseeko(next, pos, SEEK_SET) != 0)
+		ret = errno ? -errno : -EIO;
+	if (ret != 0) {
+		fclose(next);
+		return ret;
 	}
-
-	// Seek to the original position.
-	// TODO: Check for errors.
-	fseeko(m_file, pos, SEEK_SET);
-	return ret;
+	fclose(m_file);
+	m_file = next;
+	m_isWritable = true;
+	return 0;
 }
 
 /**
@@ -378,11 +405,12 @@ time_t RefFile::mtime(void)
 
 int RefFile::flush(void)
 {
-	int ret = ::fflush(m_file);
-	if (ret != 0) return ret;
+	if (!m_file) return -EBADF;
+	if (::fflush(m_file) != 0) return errno ? -errno : -EIO;
+	if (::ferror(m_file)) return -EIO;
 #ifdef _WIN32
-	return !FlushFileBuffers((HANDLE)_get_osfhandle(_fileno(m_file)));
+	return FlushFileBuffers((HANDLE)_get_osfhandle(_fileno(m_file))) ? 0 : -EIO;
 #else /* !_WIN32 */
-	return ::fsync(fileno(m_file));
+	return ::fsync(fileno(m_file)) == 0 ? 0 : (errno ? -errno : -EIO);
 #endif /* _WIN32 */
 }

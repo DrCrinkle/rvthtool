@@ -88,7 +88,11 @@ public:
 	/**
 	 * Flush the file buffers.
 	 */
-	void flush(void);
+	int flush(void);
+
+	// Complete transfers, or a negative errno; never consume a partial buffer.
+	int readExact(void *ptr, uint32_t start, uint32_t count);
+	int writeExact(const void *ptr, uint32_t start, uint32_t count);
 
 public:
 	/** Accessors **/

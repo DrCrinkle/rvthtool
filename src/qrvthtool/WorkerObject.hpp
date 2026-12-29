@@ -29,6 +29,14 @@ Q_PROPERTY(int recryptionKey READ recryptionKey WRITE setRecryptionKey)
 
 public:
 	explicit WorkerObject(QObject *parent = nullptr);
+	~WorkerObject() override;
+
+	enum class Operation { Extract, Import };
+
+	// A worker handles one job. Configure it before dispatch; only cancel()
+	// may be called across threads. The owner quits and joins the thread
+	// after finished(), or after requesting cancellation during shutdown.
+	void start(QThread *thread, Operation operation);
 
 protected:
 	WorkerObjectPrivate *const d_ptr;

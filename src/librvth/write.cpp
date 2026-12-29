@@ -8,6 +8,7 @@
 
 #include "rvth.hpp"
 #include "rvth_p.hpp"
+#include "StagedOutput.hpp"
 #include "rvth_error.h"
 
 #include "byteswap.h"
@@ -36,7 +37,10 @@
  * @param pErr		[out,opt] Error code. (If negative, POSIX error; otherwise, see RvtH_Errors.)
  */
 RvtH::RvtH(const TCHAR *filename, uint32_t lba_len, int *pErr)
-	: d_ptr(new RvtHPrivate(this))
+	: RvtH(filename, lba_len, pErr, nullptr) { }
+
+RvtH::RvtH(const TCHAR *filename, uint32_t lba_len, int *pErr, StagedOutput *output)
+	: RvtH()
 {
 	RvtH_BankEntry *entry;
 
@@ -56,7 +60,8 @@ RvtH::RvtH(const TCHAR *filename, uint32_t lba_len, int *pErr)
 	d_ptr->imageType = RVTH_ImageType_GCM;
 
 	// Attempt to create the file.
-	d_ptr->file = std::make_shared<RefFile>(filename, true);
+	d_ptr->file = output ? std::make_shared<RefFile>(filename, output->releaseStream())
+	                     : std::make_shared<RefFile>(filename, true);
 	if (!d_ptr->file->isOpen()) {
 		// Error creating the file.
 		err = d_ptr->file->lastError();
@@ -80,7 +85,7 @@ RvtH::RvtH(const TCHAR *filename, uint32_t lba_len, int *pErr)
 
 	// Initialize the disc image reader.
 	entry->reader = Reader::open(d_ptr->file, entry->lba_start, entry->lba_len);
-	if (!entry->reader) {
+	if (!entry->reader || !entry->reader->isOpen()) {
 		// Error creating the disc image reader.
 		err = errno;
 		if (err == 0) {
@@ -119,7 +124,8 @@ int RvtH::deleteBank(unsigned int bank)
 		return -ERANGE;
 	}
 
-	// Make the RVT-H object writable.
+	RvtHPrivate::WriteClaim claim(d_ptr);
+	if (!claim) return -EBUSY;
 	int ret = d_ptr->makeWritable();
 	if (ret != 0) {
 		// Could not make the RVT-H object writable.
@@ -156,15 +162,11 @@ int RvtH::deleteBank(unsigned int bank)
 			return RVTH_ERROR_BANK_DL_2;
 	}
 
-	// Delete the bank and write the entry.
-	rvth_entry->is_deleted = true;
-	rvth_entry->timestamp = -1;
-	ret = d_ptr->writeBankEntry(bank);
-	d_ptr->file->flush();
-	if (ret != 0) {
-		// Error deleting the bank...
-		rvth_entry->is_deleted = false;
-	}
+	RvtH_BankEntry pending = *rvth_entry;
+	pending.is_deleted = true;
+	pending.timestamp = -1;
+	ret = d_ptr->writeBankEntry(bank, nullptr, &pending);
+	if (ret == 0) *rvth_entry = pending;
 	return ret;
 }
 
@@ -185,7 +187,8 @@ int RvtH::undeleteBank(unsigned int bank)
 		return -ERANGE;
 	}
 
-	// Make the RVT-H object writable.
+	RvtHPrivate::WriteClaim claim(d_ptr);
+	if (!claim) return -EBUSY;
 	int ret = d_ptr->makeWritable();
 	if (ret != 0) {
 		// Could not make the RVT-H object writable.
@@ -222,27 +225,22 @@ int RvtH::undeleteBank(unsigned int bank)
 			return RVTH_ERROR_BANK_DL_2;
 	}
 
-	// Restore the disc header if necessary.
-	uint8_t sbuf[LBA_SIZE];	// sector buffer
-	uint32_t lba_size = rvth_entry->reader->read(sbuf, 0, 1);
-	if (lba_size == 1) {
-		// Check if the disc header is correct.
-		if (memcmp(sbuf, &rvth_entry->discHeader, sizeof(rvth_entry->discHeader)) != 0) {
-			// Disc header is incorrect.
-			// Restore it.
-			memcpy(sbuf, &rvth_entry->discHeader, sizeof(rvth_entry->discHeader));
-			// TODO: Check for errors.
-			rvth_entry->reader->write(sbuf, 0, 1);
-		}
+	if (rvth_entry->extent_unknown || d_ptr->reservedByPrevious(bank)) return RVTH_ERROR_BANK_UNKNOWN;
+	if (!rvth_entry->reader) return -EIO;
+	uint8_t sbuf[LBA_SIZE];
+	ret = rvth_entry->reader->readExact(sbuf, 0, 1);
+	if (ret != 0) return ret;
+	if (memcmp(sbuf, &rvth_entry->discHeader, sizeof(rvth_entry->discHeader)) != 0) {
+		memcpy(sbuf, &rvth_entry->discHeader, sizeof(rvth_entry->discHeader));
+		ret = rvth_entry->reader->writeExact(sbuf, 0, 1);
+		if (ret != 0) return ret;
+		ret = rvth_entry->reader->flush();
+		if (ret != 0) return ret;
 	}
 
-	// Undelete the bank and write the entry.
-	rvth_entry->is_deleted = false;
-	ret = d_ptr->writeBankEntry(bank, &rvth_entry->timestamp);
-	d_ptr->file->flush();
-	if (ret != 0) {
-		// Error undeleting the bank...
-		rvth_entry->is_deleted = true;
-	}
+	RvtH_BankEntry pending = *rvth_entry;
+	pending.is_deleted = false;
+	ret = d_ptr->writeBankEntry(bank, &pending.timestamp, &pending);
+	if (ret == 0) *rvth_entry = pending;
 	return ret;
 }

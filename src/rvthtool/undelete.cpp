@@ -34,12 +34,11 @@ int delete_bank(const TCHAR *rvth_filename, const TCHAR *s_bank)
 	}
 
 	// Validate the bank number.
-	TCHAR *endptr;
-	unsigned int bank = (unsigned int)_tcstoul(s_bank, &endptr, 10) - 1;
-	if (*endptr != 0 || bank > rvth->bankCount()) {
-		_ftprintf(stderr, _T("*** ERROR: Invalid bank number '%s'.\n"), s_bank);
+	unsigned int bank;
+	if (!parse_bank(s_bank, rvth->bankCount(), bank)) {
+		_ftprintf(stderr, _T("*** ERROR: Invalid bank number '%s'.\n"), s_bank ? s_bank : _T(""));
 		delete rvth;
-		return -EINVAL;
+		return EXIT_FAILURE;
 	}
 
 	// Print the bank information.
@@ -80,12 +79,11 @@ int undelete_bank(const TCHAR *rvth_filename, const TCHAR *s_bank)
 	}
 
 	// Validate the bank number.
-	TCHAR *endptr;
-	unsigned int bank = (unsigned int)_tcstoul(s_bank, &endptr, 10) - 1;
-	if (*endptr != 0 || bank > rvth->bankCount()) {
-		_ftprintf(stderr, _T("*** ERROR: Invalid bank number '%s'.\n"), s_bank);
+	unsigned int bank;
+	if (!parse_bank(s_bank, rvth->bankCount(), bank)) {
+		_ftprintf(stderr, _T("*** ERROR: Invalid bank number '%s'.\n"), s_bank ? s_bank : _T(""));
 		delete rvth;
-		return -EINVAL;
+		return EXIT_FAILURE;
 	}
 
 	// Print the bank information.

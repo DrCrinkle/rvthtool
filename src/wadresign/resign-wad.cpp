@@ -9,6 +9,7 @@
 #include "resign-wad.hpp"
 #include "print-info.h"
 #include "wad-fns.h"
+#include "librvth/StagedOutput.hpp"
 
 // libwiicrypto
 #include "libwiicrypto/byteswap.h"
@@ -47,13 +48,11 @@ typedef union _rdbuf_t {
  * Align the file pointer to the next 64-byte boundary.
  * @param fp File pointer.
  */
-static inline void fpAlign(FILE *fp)
+static inline int fpAlign(FILE *fp)
 {
 	off64_t offset = ftello(fp);
-	if ((offset % 64) != 0) {
-		offset = ALIGN_BYTES(64, offset);
-		fseeko(fp, offset, SEEK_SET);
-	}
+	if (offset < 0) return -1;
+	return offset % 64 == 0 ? 0 : fseeko(fp, ALIGN_BYTES(64, offset), SEEK_SET);
 }
 
 /**
@@ -91,6 +90,7 @@ int resign_wad(const TCHAR *src_wad, const TCHAR *dest_wad, int recrypt_key, int
 	const TCHAR *s_fromKey, *s_toKey;
 
 	// Files
+	StagedOutput output;
 	FILE *f_src_wad = NULL, *f_dest_wad = NULL;
 	off64_t src_file_size, offset;
 
@@ -124,12 +124,11 @@ int resign_wad(const TCHAR *src_wad, const TCHAR *dest_wad, int recrypt_key, int
 	// TODO: Should we verify the SHA-1s?
 	ret = print_wad_info_FILE(f_src_wad, src_wad, false);
 	if (ret != 0) {
-		// Error printing the WAD information.
-		return ret;
+		goto end;
 	}
 
 	// Re-read the WAD header and parse the addresses.
-	rewind(f_src_wad);
+	if (fseeko(f_src_wad, 0, SEEK_SET) != 0) goto seek_error;
 	errno = 0;
 	size = fread(&srcHeader, 1, sizeof(srcHeader), f_src_wad);
 	if (size != sizeof(srcHeader)) {
@@ -198,9 +197,9 @@ int resign_wad(const TCHAR *src_wad, const TCHAR *dest_wad, int recrypt_key, int
 	}
 
 	// Verify the data size.
-	fseeko(f_src_wad, 0, SEEK_END);
-	// FIXME: Why cast to uint32_t?
-	src_file_size = static_cast<uint32_t>(ftello(f_src_wad));
+	if (fseeko(f_src_wad, 0, SEEK_END) != 0) goto seek_error;
+	src_file_size = ftello(f_src_wad);
+	if (src_file_size < 0) goto seek_error;
 	if (isSrcBwf) {
 		// Data size is the rest of the file.
 		if (src_file_size < wadInfo.data_address) {
@@ -236,7 +235,7 @@ int resign_wad(const TCHAR *src_wad, const TCHAR *dest_wad, int recrypt_key, int
 	}
 
 	// Load the ticket.
-	fseeko(f_src_wad, wadInfo.ticket_address, SEEK_SET);
+	if (fseeko(f_src_wad, wadInfo.ticket_address, SEEK_SET) != 0) goto seek_error;
 	size = fread(buf->u8, 1, wadInfo.ticket_size, f_src_wad);
 	if (size != wadInfo.ticket_size) {
 		// Read error.
@@ -411,19 +410,14 @@ int resign_wad(const TCHAR *src_wad, const TCHAR *dest_wad, int recrypt_key, int
 		isSrcBwf  ? _T("bwf") : _T("wad"),
 		isDestBwf ? _T("bwf") : _T("wad"));
 
-	// Open the destination WAD file.
-	errno = 0;
-	f_dest_wad = _tfopen(dest_wad, _T("wb"));
-	if (!f_dest_wad) {
-		int err = errno;
-		if (err == 0) {
-			err = EIO;
-		}
-		_ftprintf(stderr, _T("*** ERROR opening destination WAD file '%s' for write: %s\n"),
-			dest_wad, _tcserror(err));
-		ret = -err;
+	// Do not truncate the destination while reads and writes can still fail.
+	ret = output.begin(src_wad, dest_wad);
+	if (ret != 0) {
+		_ftprintf(stderr, _T("*** ERROR staging destination WAD file '%s': %s\n"),
+			dest_wad, _tcserror(-ret));
 		goto end;
 	}
+	f_dest_wad = output.releaseStream();
 
 	// Get the certificates.
 	// TODO: Parse existing certificate chain to determine the ordering.
@@ -542,7 +536,7 @@ int resign_wad(const TCHAR *src_wad, const TCHAR *dest_wad, int recrypt_key, int
 
 	if (!isDestBwf) {
 		// 64-byte alignment. (WAD only)
-		fpAlign(f_dest_wad);
+		if (fpAlign(f_dest_wad) != 0) goto seek_error;
 	}
 
 	// Write the certificates.
@@ -600,7 +594,7 @@ int resign_wad(const TCHAR *src_wad, const TCHAR *dest_wad, int recrypt_key, int
 
 	if (!isDestBwf) {
 		// 64-byte alignment. (WAD only)
-		fpAlign(f_dest_wad);
+		if (fpAlign(f_dest_wad) != 0) goto seek_error;
 	}
 
 	// TODO: Copy the CRL if it's present. (WAD: goes after cert chain)
@@ -650,12 +644,12 @@ int resign_wad(const TCHAR *src_wad, const TCHAR *dest_wad, int recrypt_key, int
 
 	if (!isDestBwf) {
 		// 64-byte alignment. (WAD only)
-		fpAlign(f_dest_wad);
+		if (fpAlign(f_dest_wad) != 0) goto seek_error;
 	}
 
 	// Load the TMD.
 	tmd_buf.reset(new uint8_t[wadInfo.tmd_size]);
-	fseeko(f_src_wad, wadInfo.tmd_address, SEEK_SET);
+	if (fseeko(f_src_wad, wadInfo.tmd_address, SEEK_SET) != 0) goto seek_error;
 	errno = 0;
 	size = fread(tmd_buf.get(), 1, wadInfo.tmd_size, f_src_wad);
 	if (size != wadInfo.tmd_size) {
@@ -709,7 +703,7 @@ int resign_wad(const TCHAR *src_wad, const TCHAR *dest_wad, int recrypt_key, int
 
 	if (!isDestBwf) {
 		// 64-byte alignment. (WAD only)
-		fpAlign(f_dest_wad);
+		if (fpAlign(f_dest_wad) != 0) goto seek_error;
 	}
 
 	if (data_offset > 0) {
@@ -728,8 +722,7 @@ int resign_wad(const TCHAR *src_wad, const TCHAR *dest_wad, int recrypt_key, int
 
 	// Copy each content, one megabyte at a time.
 	// TODO: Show progress? (WADs are small enough that this probably isn't needed...)
-	// TODO: Check for errors.
-	fseeko(f_src_wad, wadInfo.data_address, SEEK_SET);
+	if (fseeko(f_src_wad, wadInfo.data_address, SEEK_SET) != 0) goto seek_error;
 	data_size_actual = 0;
 	for (; nbr_cont > 0; nbr_cont--, content++) {
 		// TODO: Show the actual table index, or just the
@@ -823,7 +816,7 @@ int resign_wad(const TCHAR *src_wad, const TCHAR *dest_wad, int recrypt_key, int
 	if (wadInfo.meta_size != 0) {
 		_tprintf(_T("Copying the WAD metadata...\n"));
 
-		fseeko(f_src_wad, wadInfo.meta_address, SEEK_SET);
+		if (fseeko(f_src_wad, wadInfo.meta_address, SEEK_SET) != 0) goto seek_error;
 		errno = 0;
 		size = fread(buf->u8, 1, wadInfo.meta_size, f_src_wad);
 		if (size != wadInfo.meta_size) {
@@ -840,7 +833,7 @@ int resign_wad(const TCHAR *src_wad, const TCHAR *dest_wad, int recrypt_key, int
 		// FIXME: 64-byte alignment on BWF?
 		if (!isDestBwf) {
 			// 64-byte alignment.
-			fpAlign(f_dest_wad);
+			if (fpAlign(f_dest_wad) != 0) goto seek_error;
 		}
 
 		size = fwrite(buf->u8, 1, wadInfo.meta_size, f_dest_wad);
@@ -863,6 +856,7 @@ int resign_wad(const TCHAR *src_wad, const TCHAR *dest_wad, int recrypt_key, int
 	if (!isDestBwf) {
 		// Make sure the file a multiple of 64 bytes. (WAD only)
 		offset = ftello(f_dest_wad);
+		if (offset < 0) goto seek_error;
 		if (offset % 64 != 0) {
 			const unsigned int count = 64 - (unsigned int)(offset % 64);
 
@@ -893,7 +887,7 @@ int resign_wad(const TCHAR *src_wad, const TCHAR *dest_wad, int recrypt_key, int
 	}
 
 	// Write the WAD header.
-	rewind(f_dest_wad);
+	if (fseeko(f_dest_wad, 0, SEEK_SET) != 0) goto seek_error;
 	errno = 0;
 	size = fwrite(&outHeader, 1, sizeof(outHeader), f_dest_wad);
 	if (size != sizeof(outHeader)) {
@@ -907,16 +901,21 @@ int resign_wad(const TCHAR *src_wad, const TCHAR *dest_wad, int recrypt_key, int
 		goto end;
 	}
 
-	_tprintf(_T("WAD resigning complete.\n"));
-	ret = 0;
+	ret = StagedOutput::finish(f_dest_wad);
+	if (fclose(f_src_wad) != 0 && !ret) ret = errno ? -errno : -EIO;
+	if (ret == 0) ret = output.commit();
+	if (ret != 0) {
+		_ftprintf(stderr, _T("*** ERROR publishing '%s': %s\n"), dest_wad, _tcserror(-ret));
+	} else {
+		_tprintf(_T("WAD resigning complete.\n"));
+	}
+	return ret;
 
+seek_error:
+	ret = errno ? -errno : -EIO;
+	_ftprintf(stderr, _T("*** ERROR seeking in WAD: %s\n"), _tcserror(-ret));
 end:
-	if (f_dest_wad) {
-		// TODO: Delete if an error occurred?
-		fclose(f_dest_wad);
-	}
-	if (f_src_wad) {
-		fclose(f_src_wad);
-	}
+	if (f_dest_wad) fclose(f_dest_wad);
+	fclose(f_src_wad);
 	return ret;
 }

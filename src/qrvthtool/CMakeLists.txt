@@ -373,6 +373,40 @@ IF(UNIX AND NOT APPLE)
 	SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fpic -fPIC")
 ENDIF(UNIX AND NOT APPLE)
 
+IF(BUILD_TESTING)
+	IF(UNIX)
+		ADD_EXECUTABLE(ConfigStoreTest tests/ConfigStoreTest.cpp config/ConfigStore.cpp config/ConfigDefaults.cpp)
+		ADD_DEPENDENCIES(ConfigStoreTest git_version)
+		TARGET_INCLUDE_DIRECTORIES(ConfigStoreTest PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}
+			${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_BINARY_DIR}/..)
+		TARGET_LINK_LIBRARIES(ConfigStoreTest PRIVATE gtest ${QT_NS}::Core)
+		ADD_TEST(NAME ConfigStoreTest COMMAND ConfigStoreTest)
+	ENDIF()
+	IF(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ENABLE_UDEV AND UDEV_LIBRARIES)
+		ADD_EXECUTABLE(ListenerDialogTest tests/ListenerDialogTest.cpp
+			windows/SelectDeviceDialog.cpp config/ConfigStore.cpp config/ConfigDefaults.cpp
+			RvtHModel.cpp FormatSize.cpp widgets/QItemView_Text.cpp ${CMAKE_CURRENT_BINARY_DIR}/ui_SelectDeviceDialog.h)
+		ADD_DEPENDENCIES(ListenerDialogTest git_version)
+		TARGET_INCLUDE_DIRECTORIES(ListenerDialogTest PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}
+			${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_BINARY_DIR}/..)
+		TARGET_LINK_LIBRARIES(ListenerDialogTest PRIVATE rvth gtest ${QT_NS}::Widgets)
+		ADD_TEST(NAME ListenerDialogTest COMMAND ListenerDialogTest)
+		SET_TESTS_PROPERTIES(ListenerDialogTest PROPERTIES TIMEOUT 15 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+	ENDIF()
+	ADD_EXECUTABLE(WorkerObjectTest tests/WorkerObjectTest.cpp
+		WorkerObject.cpp RvtHModel.cpp RvtHSortFilterProxyModel.cpp
+		widgets/BankEntryView.cpp FormatSize.cpp ${CMAKE_CURRENT_BINARY_DIR}/ui_BankEntryView.h)
+	TARGET_INCLUDE_DIRECTORIES(WorkerObjectTest PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}
+		${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_BINARY_DIR}/..)
+	TARGET_LINK_LIBRARIES(WorkerObjectTest PRIVATE rvth gtest ${QT_NS}::Widgets)
+	SET_WINDOWS_SUBSYSTEM(WorkerObjectTest CONSOLE)
+	ADD_TEST(NAME WorkerObjectTest COMMAND WorkerObjectTest)
+	SET_TESTS_PROPERTIES(WorkerObjectTest PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+ENDIF(BUILD_TESTING)
+
 # Translations.
 IF(ENABLE_NLS)
 	ADD_DEPENDENCIES(qrvthtool translations_target)

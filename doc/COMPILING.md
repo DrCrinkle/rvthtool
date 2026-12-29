@@ -1,5 +1,16 @@
 # Compiling rvthtool
 
+## Optional WIA and RVZ support
+
+CMake checks for each compression library separately. Install the development
+files for the codecs you need before configuring the build:
+
+* Zstandard (`libzstd`) for Zstd-compressed RVZ images.
+* `libbz2` for bzip2 and `liblzma` for LZMA or LZMA2 in either format.
+
+Uncompressed images need none of these libraries. If a codec is missing,
+the reader rejects images that require it. WIA PURGE is not supported.
+
 ## Linux
 
 On Debian/Ubuntu, you will need build-essential and the following development

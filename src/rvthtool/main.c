@@ -111,6 +111,7 @@ static void print_help(const TCHAR *argv0)
 		_T("\n")
 		_T("verify ") _T(DEVICE_NAME_EXAMPLE) _T(" bank#\n")
 		_T("- Verify all hashes on an encrypted Wii or RVT-R bank or disc image.\n")
+		_T("  Exit status: 0 clean, 1 unable to verify, 2 mismatches found.\n")
 		_T("\n")
 		_T("show-table rvth.img\n")
 		_T("- Print out the raw NHCD Bank Table information for debugging.\n")
@@ -297,14 +298,14 @@ int RVTH_CDECL _tmain(int argc, TCHAR *argv[])
 		ret = import(argv[optind+1], argv[optind+2], argv[optind+3], ios_force);
 	} else if (!_tcscmp(argv[optind], _T("delete"))) {
 		// Delete a bank.
-		if (argc < 3) {
+		if (argc < optind+3) {
 			print_error(argv[0], _T("missing parameters for 'delete'"));
 			return EXIT_FAILURE;
 		}
 		ret = delete_bank(argv[optind+1], argv[optind+2]);
 	} else if (!_tcscmp(argv[optind], _T("undelete"))) {
 		// Undelete a bank.
-		if (argc < 3) {
+		if (argc < optind+3) {
 			print_error(argv[0], _T("missing parameters for 'undelete'"));
 			return EXIT_FAILURE;
 		}

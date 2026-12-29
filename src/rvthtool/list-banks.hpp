@@ -12,6 +12,26 @@
 #include "librvth/rvth.hpp"
 
 #ifdef __cplusplus
+#include <cerrno>
+#include <cstdlib>
+
+/** Parse a one-based bank number before narrowing it to a zero-based index. */
+inline bool parse_bank(const TCHAR *text, unsigned int count, unsigned int &bank)
+{
+	// strtoul accepts negative numbers and can wrap them into range.
+	if (!text || *text < _T('0') || *text > _T('9')) {
+		return false;
+	}
+	TCHAR *end;
+	errno = 0;
+	const unsigned long number = _tcstoul(text, &end, 10);
+	if (errno || *end || number == 0 || number > count) {
+		return false;
+	}
+	bank = static_cast<unsigned int>(number - 1);
+	return true;
+}
+
 /**
  * Print information for the specified bank.
  * @param rvth	[in] RVT-H disk image.

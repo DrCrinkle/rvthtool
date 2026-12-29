@@ -15,11 +15,7 @@
 
 // C includes (C++ namespace)
 #include <cassert>
-#include <cerrno>
 #include <cstdlib>
-
-// C++ includes
-#include <numeric>
 
 /**
  * RVT-H verify progress callback.
@@ -133,18 +129,16 @@ int verify(const TCHAR *rvth_filename, const TCHAR *s_bank)
 		fputs(rvth_error(ret), stderr);
 		_fputtc(_T('\n'), stderr);
 		delete rvth;
-		return ret;
+		return EXIT_FAILURE;
 	}
 
 	unsigned int bank;
 	if (s_bank) {
 		// Validate the bank number.
-		TCHAR *endptr;
-		bank = (unsigned int)_tcstoul(s_bank, &endptr, 10) - 1;
-		if (*endptr != 0 || bank > rvth->bankCount()) {
+		if (!parse_bank(s_bank, rvth->bankCount(), bank)) {
 			_ftprintf(stderr, _T("*** ERROR: Invalid bank number '%s'.\n"), s_bank);
 			delete rvth;
-			return -EINVAL;
+			return EXIT_FAILURE;
 		}
 	} else {
 		// No bank number specified.
@@ -154,7 +148,7 @@ int verify(const TCHAR *rvth_filename, const TCHAR *s_bank)
 			_ftprintf(stderr, _T("*** ERROR: Must specify a bank number for this RVT-H Reader%s.\n"),
 				rvth->isHDD() ? _T("") : _T(" disk image"));
 			delete rvth;
-			return -EINVAL;
+			return EXIT_FAILURE;
 		}
 		bank = 0;
 	}
@@ -164,10 +158,7 @@ int verify(const TCHAR *rvth_filename, const TCHAR *s_bank)
 	print_bank(rvth, bank);
 	putchar('\n');
 
-	RvtH::WiiErrorCount_t errorCount;
-	for (size_t i = 0; i < ARRAY_SIZE(errorCount.errs); i++) {
-		errorCount.errs[i] = 0;
-	}
+	RvtH::WiiErrorCount_t errorCount{};
 
 	const bool isHDD = rvth->isHDD();
 	if (isHDD) {
@@ -177,18 +168,18 @@ int verify(const TCHAR *rvth_filename, const TCHAR *s_bank)
 	}
 	fflush(stdout);
 	ret = rvth->verifyWiiPartitions(bank, &errorCount, progress_callback);
+	const VerifyResult result = verify_result(ret, errorCount);
 	if (ret == 0) {
-		// Add up the errors.
-		unsigned int total_errs = std::accumulate(errorCount.errs, errorCount.errs + ARRAY_SIZE(errorCount.errs), 0);
+		const TCHAR *plural = (result.total_errors != 1) ? _T("s") : _T("");
 		if (isHDD) {
-			_tprintf(_T("Bank %u verified with %u error%s.\n"), bank+1, total_errs, (total_errs != 1) ? _T("s") : _T(""));
+			_tprintf(_T("Bank %u verified with %llu error%s.\n"), bank+1, result.total_errors, plural);
 		} else {
-			_tprintf(_T("Disc image verified with %u error%s.\n"), total_errs, (total_errs != 1) ? _T("s") : _T(""));
+			_tprintf(_T("Disc image verified with %llu error%s.\n"), result.total_errors, plural);
 		}
 	} else {
 		fprintf(stderr, "*** ERROR: rvth->verifyWiiPartitions() failed: %s\n", rvth_error(ret));
 	}
 
 	delete rvth;
-	return ret;
+	return result.exit_code;
 }

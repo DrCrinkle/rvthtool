@@ -93,7 +93,9 @@ int print_bank(const RvtH *rvth, unsigned int bank)
 	const TCHAR *s_type;
 	switch (entry->type) {
 		case RVTH_BankType_Empty:
-			s_type = _T("Empty");
+			s_type = (bank > 0 && !(bank == 1 && bank_count > NHCD_BANK_COUNT) &&
+			          rvth->bankEntry(bank - 1)->extent_unknown)
+				? _T("Reserved (previous Wii extent unknown)") : _T("Empty");
 			break;
 		case RVTH_BankType_Unknown:
 			// TODO: Print the bank type magic?
@@ -103,10 +105,9 @@ int print_bank(const RvtH *rvth, unsigned int bank)
 			s_type = _T("GameCube");
 			break;
 		case RVTH_BankType_Wii_SL:
-			s_type = _T("Wii (Single-Layer)");
+			s_type = entry->extent_unknown ? _T("Wii (Layer count unknown)") : _T("Wii (Single-Layer)");
 			break;
 		case RVTH_BankType_Wii_DL:
-			// TODO: Invalid for Bank 8; need to skip the next bank.
 			s_type = _T("Wii (Dual-Layer)");
 			break;
 		case RVTH_BankType_Wii_DL_Bank2:
@@ -127,7 +128,14 @@ int print_bank(const RvtH *rvth, unsigned int bank)
 
 	// LBAs
 	_tprintf(_T("- LBA start:   0x%08X\n"), entry->lba_start);
-	_tprintf(_T("- LBA length:  0x%08X\n"), entry->lba_len);
+	if (entry->extent_unknown) {
+		_fputts(_T("- LBA length:  Unknown (cannot extract or undelete)\n"), stdout);
+		if (entry->lba_len != 0) {
+			_tprintf(_T("- Minimum:     0x%08X LBAs\n"), entry->lba_len);
+		}
+	} else {
+		_tprintf(_T("- LBA length:  0x%08X\n"), entry->lba_len);
+	}
 
 	if (entry->type <= RVTH_BankType_Unknown ||
 	    entry->type >= RVTH_BankType_MAX)

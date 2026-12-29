@@ -59,8 +59,8 @@ public:
 	// RVT-H Reader icon
 	QIcon rvthReaderIcon;
 
-	// Selected device
-	DeviceQueryData *sel_device;
+	// Snapshot the accepted result; queued device events can still edit the list.
+	DeviceQueryData sel_device;
 
 	// Device information
 	QList<DeviceQueryData> lstQueryData;
@@ -104,7 +104,6 @@ public:
 SelectDeviceDialogPrivate::SelectDeviceDialogPrivate(ConfigStore *cfg, SelectDeviceDialog *q)
 	: q_ptr(q)
 	, cfg(cfg)
-	, sel_device(nullptr)
 	, listener(nullptr)
 #ifdef _WIN32
 	, hDeviceNotify(nullptr)
@@ -166,9 +165,19 @@ void SelectDeviceDialogPrivate::addDevice(const DeviceQueryData &queryData)
 	text += QChar(L'\n');
 	text += formatSize(static_cast<off64_t>(queryData.size));
 
-	// Create the QListWidgetItem.
-	// TODO: Verify that QListWidget takes ownership.
-	// TODO: Switch to QListView and use a model.
+	// Enumeration and queued hotplug events can describe the same node.
+	for (int i = 0; i < lstQueryData.size(); i++) {
+		DeviceQueryData &dev = lstQueryData[i];
+		if (dev.device_name != queryData.device_name)
+			continue;
+		// A different reader can reuse the node. Don't inherit its selection.
+		if (dev.usb_serial != queryData.usb_serial && ui.lstDevices->currentRow() == i)
+			ui.lstDevices->setCurrentRow(-1);
+		dev = queryData;
+		ui.lstDevices->item(i)->setText(text);
+		return;
+	}
+
 	QListWidgetItem *const item = new QListWidgetItem(rvthReaderIcon, text, ui.lstDevices);
 	item->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 
@@ -307,8 +316,6 @@ SelectDeviceDialog::SelectDeviceDialog(ConfigStore *cfg, QWidget *parent)
 	this->setWindowIcon(QIcon());
 #endif /* Q_OS_MAC */
 
-	// TODO: Add device hotplug detection.
-
 	// Change the "Reset" button to "Refresh".
 	QPushButton *const btnRefresh = d->ui.buttonBox->button(QDialogButtonBox::Reset);
 	btnRefresh->setObjectName(QStringLiteral("btnRefresh"));
@@ -320,11 +327,7 @@ SelectDeviceDialog::SelectDeviceDialog(ConfigStore *cfg, QWidget *parent)
 	// NOTE: Qt automatically interprets this as "Right" if an RTL language is in use.
 	d->ui.lstDevices->setDecorationPosition(QStyleOptionViewItem::Left);
 
-	// Refresh the device list.
-	d->refreshDeviceList();
-
-	// Attempt to create a device listener.
-	// TODO: Callbcak
+	// Subscribe before taking the snapshot so no hotplug event falls in a gap.
 	d->listener = rvth_listen_for_devices(d->rvth_listener_callback, this);
 	if (d->listener) {
 		// Device listener was created.
@@ -351,6 +354,8 @@ SelectDeviceDialog::SelectDeviceDialog(ConfigStore *cfg, QWidget *parent)
 		}
 #endif /* _WIN32 */
 	}
+
+	d->refreshDeviceList();
 
 	// Connect the lstDevices selection signal.
 	connect(d->ui.lstDevices->selectionModel(), &QItemSelectionModel::selectionChanged,
@@ -430,7 +435,7 @@ bool SelectDeviceDialog::nativeEvent(const QByteArray &eventType, void *message,
 QString SelectDeviceDialog::deviceName(void) const
 {
 	Q_D(const SelectDeviceDialog);
-	return (d->sel_device ? d->sel_device->device_name : QString());
+	return d->sel_device.device_name;
 }
 
 /**
@@ -440,7 +445,7 @@ QString SelectDeviceDialog::deviceName(void) const
 QString SelectDeviceDialog::serialNumber(void) const
 {
 	Q_D(const SelectDeviceDialog);
-	return (d->sel_device ? d->sel_device->usb_serial : QString());
+	return d->sel_device.usb_serial;
 }
 
 /**
@@ -450,7 +455,7 @@ QString SelectDeviceDialog::serialNumber(void) const
 int64_t SelectDeviceDialog::hddSize(void) const
 {
 	Q_D(const SelectDeviceDialog);
-	return (d->sel_device ? d->sel_device->size : 0);
+	return d->sel_device.size;
 }
 
 /** UI widget slots **/
@@ -459,47 +464,20 @@ int64_t SelectDeviceDialog::hddSize(void) const
 
 void SelectDeviceDialog::accept(void)
 {
-	// Save the selected device information.
-	Q_D(SelectDeviceDialog);
-	int row = d->ui.lstDevices->currentRow();
-	if (row >= 0 && row < d->lstQueryData.size()) {
-		// Item selected.
-		d->sel_device = &d->lstQueryData[row];
-	} else {
-		// No item selected, or out of range.
-		d->sel_device = nullptr;
-	}
-
-	super::accept();
+	done(QDialog::Accepted);
 }
 
 void SelectDeviceDialog::reject(void)
 {
-	// Cancelled.
-	Q_D(SelectDeviceDialog);
-	d->sel_device = nullptr;
-	super::reject();
+	done(QDialog::Rejected);
 }
 
 void SelectDeviceDialog::done(int r)
 {
 	Q_D(SelectDeviceDialog);
-	bool clear = true;
-	if (r == QDialog::Accepted) {
-		// Save the selected device information.
-		int row = d->ui.lstDevices->currentRow();
-		if (row >= 0 && row < d->lstQueryData.size()) {
-			// Item selected.
-			d->sel_device = &d->lstQueryData[row];
-			clear = false;
-		}
-	}
-
-	if (clear) {
-		// No item selected, or out of range.
-		d->sel_device = nullptr;
-	}
-
+	const int row = d->ui.lstDevices->currentRow();
+	d->sel_device = (r == QDialog::Accepted && row >= 0 && row < d->lstQueryData.size())
+		? d->lstQueryData.at(row) : DeviceQueryData();
 	super::done(r);
 }
 
@@ -544,16 +522,13 @@ void SelectDeviceDialog::deviceStateChanged(const DeviceQueryData &queryData, Rv
 			break;
 
 		case RVTH_LISTEN_CONNECTED:
-			// New device connected.
-			// TODO: Verify that this device isn't already present.
-			d->addDevice(queryData);
+			if (!queryData.device_name.isEmpty())
+				d->addDevice(queryData);
 			break;
 
 		case RVTH_LISTEN_DISCONNECTED:
 			// Check if this device is in our list.
 			// NOTE: Need to use indexing in order to match the QListWidget indexes.
-			// NOTE: d->sel_device isn't set until the dialog is accepted,
-			// so we don't have to clear it if the selected device is removed.
 			const int list_count = d->lstQueryData.count();
 			for (int i = 0; i < list_count; i++) {
 				const DeviceQueryData &dev = d->lstQueryData[i];

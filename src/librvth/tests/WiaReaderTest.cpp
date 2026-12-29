@@ -268,6 +268,85 @@ TEST(WiaReaderTest, RejectsImpossibleContainerCodecCombinations)
 		buildMinimalContainer(true, WIA_CODEC_NONE, 32768)));
 }
 
+// A raw range ends partway through a sector. The next range starts there,
+// but its stored group is aligned down to the preceding 32 KiB boundary.
+TEST(WiaReaderTest, RawSpansRespectGroupBoundariesAndFailedFills)
+{
+	constexpr uint32_t chunk = 32768;
+	constexpr uint32_t split = chunk + 123;
+	constexpr uint32_t payload = 4096;
+	constexpr uint32_t image_size = 2 * chunk + 1024;
+	auto bytes = buildMinimalContainer(true, WIA_CODEC_NONE, chunk);
+	WiaHeader1_t h1;
+	WiaHeader2_t h2;
+	memcpy(&h1, bytes.data(), sizeof(h1));
+	memcpy(&h2, bytes.data() + sizeof(h1), sizeof(h2));
+	h1.iso_file_size = cpu_to_be64(image_size);
+	h2.disc_type = cpu_to_be32(1);
+	memset(h2.disc_header, 0x42, sizeof(h2.disc_header));
+	WiaRawDataEntry_t raw[2]{};
+	raw[0].data_offset = cpu_to_be64(128);
+	raw[0].data_size = cpu_to_be64(split - 128);
+	raw[0].number_of_groups = cpu_to_be32(2);
+	raw[1].data_offset = cpu_to_be64(split);
+	raw[1].group_index = cpu_to_be32(2);
+	raw[1].number_of_groups = cpu_to_be32(2);
+	WiaRvzGroupEntry_t groups[4]{};
+	groups[2].data_offset = cpu_to_be32(payload / 4);
+	groups[2].data_size = cpu_to_be32(chunk);
+	groups[3].data_size = cpu_to_be32(0x80000000U); // Flagged, but zero bytes.
+	h2.number_of_raw_data_entries = cpu_to_be32(2);
+	h2.raw_data_entries_offset = cpu_to_be64(512);
+	h2.raw_data_entries_size = cpu_to_be32(sizeof(raw));
+	h2.number_of_group_entries = cpu_to_be32(4);
+	h2.group_entries_offset = cpu_to_be64(1024);
+	h2.group_entries_size = cpu_to_be32(sizeof(groups));
+	const auto digest = sha1OfBytes(&h2, sizeof(h2));
+	memcpy(h1.header_2_hash, digest.data(), digest.size());
+	bytes.resize(payload + chunk, 0x83);
+	memcpy(bytes.data(), &h1, sizeof(h1));
+	memcpy(bytes.data() + sizeof(h1), &h2, sizeof(h2));
+
+	memcpy(bytes.data() + 1024, groups, sizeof(groups));
+	for (const unsigned int missing : {0U, 1U, 512U}) {
+		SCOPED_TRACE(missing);
+		raw[1].data_size = cpu_to_be64(image_size - split - missing);
+		memcpy(bytes.data() + 512, raw, sizeof(raw));
+		// Truncate the stored payload as well for the whole-sector gap case.
+		const size_t size = bytes.size() - (missing == 512 ? 1 : 0);
+		RefFilePtr rf(new RefFile(_T(""), std::tmpfile()));
+		ASSERT_TRUE(rf->isOpen());
+		ASSERT_EQ(size, rf->write(bytes.data(), 1, size));
+		ASSERT_EQ(0, rf->flush());
+		WiaReader reader(rf, 0, 0);
+		ASSERT_TRUE(reader.isOpen());
+		std::vector<uint8_t> out(image_size, 0xCC);
+		if (missing == 0) {
+			ASSERT_EQ(0, reader.readExact(out.data(), 0, image_size / 512));
+			std::vector<uint8_t> expected(image_size, 0);
+			std::fill_n(expected.begin(), 128, 0x42);
+			std::fill(expected.begin() + split, expected.begin() + 2 * chunk, 0x83);
+			EXPECT_EQ(expected, out);
+		} else {
+			// A hole is not an explicit zero, even inside the final sector.
+			EXPECT_EQ(-EIO, reader.readExact(out.data(), image_size / 512 - 1, 1));
+		}
+		if (missing == 512) {
+			// Even a one-sector read requires the complete stored group.
+			EXPECT_EQ(-EIO, reader.readExact(out.data(), chunk / 512 + 1, 1));
+			EXPECT_EQ(-EIO, reader.readExact(out.data(), chunk / 512 + 1, 1));
+			ASSERT_EQ(0, rf->seeko(0, SEEK_END));
+			ASSERT_EQ(1U, rf->write(&bytes.back(), 1, 1));
+			ASSERT_EQ(0, rf->flush());
+		}
+		// Retry with the same reader, crossing from the stored tail into zeros.
+		std::fill_n(out.begin(), 1024, 0xCC);
+		ASSERT_EQ(0, reader.readExact(out.data(), 2 * chunk / 512 - 1, 2));
+		EXPECT_TRUE(std::all_of(out.begin(), out.begin() + 512, [](uint8_t x) { return x == 0x83; }));
+		EXPECT_TRUE(std::all_of(out.begin() + 512, out.begin() + 1024, [](uint8_t x) { return x == 0; }));
+	}
+}
+
 // Byte-exactness gate. Converts the corpus file to a raw ISO with
 // dolphin-tool, then streams our reconstruction and compares it.
 // This is the test that decides whether the feature works.

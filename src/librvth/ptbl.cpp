@@ -101,19 +101,25 @@ int rvth_ptbl_load(RvtH_BankEntry *entry)
 		return -errno;
 	}
 
-	// Count the total number of partitions.
-	unsigned int pt_total = be32_to_cpu(pt.vgtbl.vg[0].count) +
-	                        be32_to_cpu(pt.vgtbl.vg[1].count) +
-	                        be32_to_cpu(pt.vgtbl.vg[2].count) +
-	                        be32_to_cpu(pt.vgtbl.vg[3].count);
-	if (pt_total == 0) {
-		// No partitions...
-		return 0;
-	} else if (pt_total >= ARRAY_SIZE(pt.ptbl)) {
-		// Too many partitions.
-		errno = EIO;
-		return -EIO;
+	// Validate every group before allocating or caching anything. Silently
+	// skipping a group could omit the partition that crosses a bank boundary.
+	constexpr uint64_t firstAddr = RVL_VolumeGroupTable_ADDRESS + sizeof(pt.vgtbl);
+	unsigned int pt_total = 0;
+	unsigned int first[ARRAY_SIZE(pt.vgtbl.vg)] = {};
+	for (unsigned int i = 0; i < ARRAY_SIZE(pt.vgtbl.vg); ++i) {
+		const uint32_t count = be32_to_cpu(pt.vgtbl.vg[i].count);
+		if (!count) continue;
+		const uint64_t addr = static_cast<uint64_t>(be32_to_cpu(pt.vgtbl.vg[i].addr)) << 2;
+		if (count > ARRAY_SIZE(pt.ptbl) - pt_total || addr < firstAddr ||
+		    (addr - firstAddr) % sizeof(pt.ptbl[0]) != 0 ||
+		    (addr - firstAddr) / sizeof(pt.ptbl[0]) > ARRAY_SIZE(pt.ptbl) - count) {
+			errno = EIO;
+			return -EIO;
+		}
+		first[i] = static_cast<unsigned int>((addr - firstAddr) / sizeof(pt.ptbl[0]));
+		pt_total += count;
 	}
+	if (pt_total == 0) return 0;
 
 	// Allocate memory for the partition table.
 	errno = 0;
@@ -129,50 +135,20 @@ int rvth_ptbl_load(RvtH_BankEntry *entry)
 	// Process the partition table.
 	unsigned int pt_total_proc = 0;	// Partitions actually processed.
 	for (unsigned int vg_idx = 0; vg_idx < ARRAY_SIZE(pt.vgtbl.vg); vg_idx++) {
-		// Partition indexes for the current volume group.
-		unsigned int ptcount;			// Number of partitions in the current VG.
-		// PTE pointers. (first, one past the last, current)
-		RVL_PartitionTableEntry *pte_start, *pte_end, *pte;
-		// Partition table address.
-		int64_t ptbl_addr;
-
-		// Partition index adjustment.
-		// Normally 0, but if remove_updates is true, this is
-		// incremented if an update partition is encountered.
-		// TODO: Zero out the update partitions.
-		unsigned int pt_adj = 0;
-
-		ptcount = be32_to_cpu(pt.vgtbl.vg[vg_idx].count);
-		if (ptcount == 0) {
-			// No partitions in this volume group.
-			continue;
-		}
-
-		// TODO: Use uint32_t arithmetic instead of int64_t?
-		ptbl_addr = static_cast<int64_t>(be32_to_cpu(pt.vgtbl.vg[vg_idx].addr) << 2);
-		if (ptbl_addr < static_cast<int64_t>(RVL_VolumeGroupTable_ADDRESS + sizeof(pt.vgtbl))) {
-			// Partition table starts *before* the volume group table.
-			// Something's wrong, but we'll just skip it for now.
-			continue;
-		}
-
-		pte_start = &pt.ptbl[((ptbl_addr - (RVL_VolumeGroupTable_ADDRESS + sizeof(pt.vgtbl))) / sizeof(RVL_PartitionTableEntry))];
-		pte_end = pte_start + ptcount;
-		if (pte_end >= &pt.ptbl[ARRAY_SIZE(pt.ptbl)]) {
-			// Partition table is too big.
-			// Something's wrong, but we'll just skip it for now.
-			continue;
-		}
-
-		// Process the partitions.
-		for (pte = pte_start; pte < pte_end; pte++) {
-			ptbl[pt_total_proc].lba_start = (be32_to_cpu(pte->addr) / (LBA_SIZE/4));
-			ptbl[pt_total_proc].lba_len = 0;	// will be calculated later
-			ptbl[pt_total_proc].type = be32_to_cpu(pte->type);
-			ptbl[pt_total_proc].vg = vg_idx;
-			ptbl[pt_total_proc].pt = static_cast<unsigned int>(pte - pte_start);
-			ptbl[pt_total_proc].pt_orig = ptbl[pt_total_proc].pt + pt_adj;
-			pt_total_proc++;
+		const uint32_t count = be32_to_cpu(pt.vgtbl.vg[vg_idx].count);
+		for (unsigned int i = 0; i < count; ++i) {
+			const RVL_PartitionTableEntry &pte = pt.ptbl[first[vg_idx] + i];
+			const uint32_t addr = be32_to_cpu(pte.addr);
+			if (addr % (LBA_SIZE/4) != 0 || addr / (LBA_SIZE/4) >= entry->lba_len) {
+				free(ptbl);
+				errno = EIO;
+				return -EIO;
+			}
+			pt_entry_t &out = ptbl[pt_total_proc++];
+			out.lba_start = addr / (LBA_SIZE/4);
+			out.type = be32_to_cpu(pte.type);
+			out.vg = vg_idx;
+			out.pt = out.pt_orig = i;
 		}
 	}
 
